@@ -67,25 +67,75 @@ def needed_keys(events: dict, event_ids: set[str]) -> list[str]:
     return sorted(keys)
 
 
-def extract_completions(client: MetabaseClient, db_id: int, project_ids: list[str], keys: list[str],
-                        chunk: int = 1000) -> dict[str, dict]:
-    """project_id -> {'first_<key>': epoch_ms, 'last_<key>': epoch_ms, ...} for done tasks."""
+# D-127: one query for every project instead of 1,000-project chunks. Since 27 Nov 2026 each chunk makes the database scan
+# the whole task table (~6 s a chunk, ~200 chunks a refresh = ~20 min); one query for all projects takes ~20 s. What it
+# returns is kept for the rest of the run, so the next job asking for the same task keys reads it from memory.
+_DONE: dict[str, dict[str, tuple]] = {}  # task key -> {project_id: (first_ms, last_ms)}
+
+
+def _completions_sql(keys: list[str], project_ids: list[str] | None = None) -> str:
     template = strip_comments(SQL_TASKS.read_text(encoding="utf-8"))
     pivot = ",\n".join(
         f"  min(case when t.key = '{k}' then nullif(t.\"timeCompleted\", '-1')::numeric end) as \"first_{k}\",\n"
         f"  max(case when t.key = '{k}' then nullif(t.\"timeCompleted\", '-1')::numeric end) as \"last_{k}\""
         for k in keys)
     key_list = ",".join(f"'{k}'" for k in keys)
-    ids = [i for i in project_ids if i and OBJECT_ID.match(i)]
+    project_filter = "" if project_ids is None else \
+        "and t.\"parameters_projectId\" in (" + ",".join(f"'{x}'" for x in project_ids) + ")"
+    return template.replace("{pivot_columns}", pivot).replace("{task_keys}", key_list).replace("{project_filter}", project_filter)
+
+
+def _completions_chunked(client: MetabaseClient, db_id: int, ids: list[str], keys: list[str], chunk: int) -> dict[str, dict]:
+    """The old way (one query per 1,000 projects): only used if the one big query fails."""
     out: dict[str, dict] = {}
-    t0 = time.time()
     for i in range(0, len(ids), chunk):
-        in_list = ",".join(f"'{x}'" for x in ids[i:i + chunk])
-        sql = template.replace("{pivot_columns}", pivot).replace("{task_keys}", key_list).replace("{project_ids}", in_list)
-        for row in client.export_sql(db_id, sql):
+        for row in client.export_sql(db_id, _completions_sql(keys, ids[i:i + chunk]), cache=False):
             out[row.pop("project_id")] = row
-    print(f"extract task completions: {len(out):,} projects with any of {len(keys)} keys, "
-          f"{(len(ids) + chunk - 1) // chunk} chunks, {time.time() - t0:.1f}s")
+    return out
+
+
+def extract_completions(client: MetabaseClient, db_id: int, project_ids: list[str], keys: list[str],
+                        chunk: int = 1000) -> dict[str, dict]:
+    """project_id -> {'first_<key>': epoch_ms, 'last_<key>': epoch_ms, ...} for done tasks.
+
+    Only projects with at least one completion time among the keys are returned (every caller reads it with
+    .get(project_id, {}), so a project with no times and a missing project mean the same)."""
+    from pipeline.extract.metabase import MetabaseError
+    ids = [i for i in project_ids if i and OBJECT_ID.match(i)]
+    missing = [k for k in keys if k not in _DONE]
+    t0 = time.time()
+    if missing:
+        try:
+            rows = client.export_sql(db_id, _completions_sql(missing), cache=False)
+        except MetabaseError as exc:
+            # only the error kind: an error page can name the Metabase host, and the run logs are public (D-115)
+            kind = re.search(r"HTTP \d+|cannot reach Metabase|not JSON|export failed", str(exc))
+            print(f"extract task completions: the one query failed ({kind.group(0) if kind else 'error'}); "
+                  "using 1,000-project chunks instead")
+            out = _completions_chunked(client, db_id, ids, keys, chunk)
+            print(f"extract task completions: {len(out):,} projects with any of {len(keys)} keys, "
+                  f"{(len(ids) + chunk - 1) // chunk} chunks, {time.time() - t0:.1f}s")
+            return out
+        for k in missing:
+            _DONE[k] = {}
+        for row in rows:
+            pid = row.get("project_id")
+            for k in missing:
+                f, last = row.get(f"first_{k}"), row.get(f"last_{k}")
+                if f is not None or last is not None:
+                    _DONE[k][pid] = (f, last)
+    out = {}
+    for pid in ids:
+        hits = {k: _DONE[k][pid] for k in keys if pid in _DONE[k]}
+        if hits:
+            out[pid] = {}
+            for k in keys:
+                f, last = hits.get(k, (None, None))
+                out[pid][f"first_{k}"] = f
+                out[pid][f"last_{k}"] = last
+    how = f"one query for {len(missing)} new keys" if missing else "all keys already pulled this run"
+    print(f"extract task completions: {len(out):,} of {len(ids):,} projects with any of {len(keys)} keys ({how}), "
+          f"{time.time() - t0:.1f}s")
     return out
 
 

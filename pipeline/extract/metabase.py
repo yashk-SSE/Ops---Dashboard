@@ -5,12 +5,27 @@ Auth uses a Metabase API key sent as the `X-API-KEY` header (Metabase v0.49+).
 """
 from __future__ import annotations
 
+import gzip
 import json
+import time
 import urllib.error
 import urllib.request
 from typing import Any
 
 READ_ONLY_PREFIXES = ("select", "with")
+
+# Speed-ups for a full refresh (D-127). pipeline/run_all.py switches the cache on for the extracts several jobs share
+# (the project extract is read by six jobs): each is pulled once per run instead of once per job, and every caller gets
+# its own copy of the rows (jobs add fields to them). STATS records every export (seconds, rows, bytes on the wire) for
+# the timing summary at the end of the run log.
+_CACHE: dict[str, list[dict]] = {}
+_CACHEABLE: set[str] = set()
+STATS: list[dict] = []
+
+
+def enable_cache(sqls: list[str]) -> None:
+    """Cache these exact SQL texts (as the jobs send them) for the rest of the process."""
+    _CACHEABLE.update(sqls)
 
 
 class MetabaseError(RuntimeError):
@@ -27,13 +42,18 @@ class MetabaseClient:
     def _request(self, method: str, path: str, body: dict | None = None, auth: bool = True) -> Any:
         url = f"{self.base_url}/api/{path.lstrip('/')}"
         data = json.dumps(body).encode("utf-8") if body is not None else None
-        headers = {"Content-Type": "application/json", "Accept": "application/json"}
+        # gzip: Cloudflare in front of Metabase compresses JSON ~7x when asked (D-127)
+        headers = {"Content-Type": "application/json", "Accept": "application/json", "Accept-Encoding": "gzip"}
         if auth:
             headers["X-API-KEY"] = self._api_key
         req = urllib.request.Request(url, data=data, method=method, headers=headers)
         try:
             with urllib.request.urlopen(req, timeout=self.timeout) as resp:
-                raw = resp.read().decode("utf-8")
+                body = resp.read()
+                self.last_wire_bytes = len(body)
+                if (resp.headers.get("Content-Encoding") or "").lower() == "gzip":
+                    body = gzip.decompress(body)
+                raw = body.decode("utf-8")
         except urllib.error.HTTPError as exc:
             detail = exc.read().decode("utf-8", errors="replace")[:400]
             raise MetabaseError(f"{method} /api/{path} -> HTTP {exc.code}: {detail}") from None
@@ -86,7 +106,7 @@ class MetabaseClient:
         body = {"database": db_id, "type": "native", "native": {"query": sql}}
         return self._request("POST", "dataset", body=body)
 
-    def export_sql(self, db_id: int, sql: str) -> list[dict]:
+    def export_sql(self, db_id: int, sql: str, cache: bool = True) -> list[dict]:
         """Run a read-only query and return ALL rows (Metabase export, up to ~1M rows).
 
         Rows come back as dicts keyed by column name, with unformatted values.
@@ -94,11 +114,23 @@ class MetabaseClient:
         front of SolarSquare's Metabase (HTTP 403 "Attention Required").
         """
         _guard_read_only(sql)
+        cache_key = f"{db_id}\n{sql}"
+        use_cache = cache and sql in _CACHEABLE
+        if use_cache and cache_key in _CACHE:
+            STATS.append({"sql": sql, "seconds": 0.0, "rows": len(_CACHE[cache_key]), "wire": 0, "cached": True})
+            return [dict(r) for r in _CACHE[cache_key]]
         query = {"database": db_id, "type": "native", "native": {"query": sql}}
+        started = time.time()
         res = self._request("POST", "dataset/json", body={"query": query, "format_rows": False})
         if isinstance(res, dict) and (res.get("error") or res.get("status") == "failed"):
             raise MetabaseError(f"export failed: {str(res.get('error'))[:400]}")
-        return res or []
+        rows = res or []
+        STATS.append({"sql": sql, "seconds": time.time() - started, "rows": len(rows),
+                      "wire": getattr(self, "last_wire_bytes", 0), "cached": False})
+        if use_cache:
+            _CACHE[cache_key] = rows
+            return [dict(r) for r in rows]
+        return rows
 
     def collections(self) -> list[dict]:
         """Every collection the key can see (flat list; `location` holds the parent path, e.g. "/12/34/")."""

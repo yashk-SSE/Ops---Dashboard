@@ -156,6 +156,7 @@ export function render(main, { data, state, setState, ctx }) {
     { id: "zh", label: "% sites with ZT + High", src: "q", kind: "pct", good: "down", value: share(colZH), base: (rs, r) => baseRows(rs, r).length },
     { id: "pps", label: "Punch points raised", src: "q", kind: "count", good: "down", value: (rs, r) => audited(rs, r).reduce((s, x) => s + x[colPP], 0) },
     { id: "close50", label: "Closure TAT P50", src: "q", kind: "days", good: "down", minBase: 15, value: (rs, r) => tatSummary(rectified(rs, r)).p50, base: (rs, r) => rectified(rs, r).length },
+    { id: "close75", label: "Closure TAT P75", src: "q", kind: "days", good: "down", minBase: 15, value: (rs, r) => tatSummary(rectified(rs, r)).p75, base: (rs, r) => rectified(rs, r).length },
     { id: "close90", label: "Closure TAT P90", src: "q", kind: "days", good: "down", minBase: 15, value: (rs, r) => tatSummary(rectified(rs, r)).p90, base: (rs, r) => rectified(rs, r).length },
   ];
   const pSrc = { q: { file: f, ci: c, rows, list } };

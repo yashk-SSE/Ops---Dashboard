@@ -3,8 +3,9 @@
 //     (Mature OA / OA since Sep / OA from Oct) plus "Not in the plan" (actuals only). M0 / M1 / M2+ done vs plan MTD,
 //     ready to install and stuck; a cluster's name opens its push panel.
 //  2. Trend: installs vs plan by day / week / month, or this month cumulative.
-//  3. Split: installs by HOTO age (M0 / M1 / M2+) or by lane.
-//  4. Month on month (above the list, D-123).  5. Project list (installs in the period).
+//  3. Split: installs by HOTO age (M0 / M1 / M2+), by lane or by project size (kW groups, D-129).
+//  4. Installs by IC (installation supervisor) or vendor (D-129).  5. People.  6. Month on month (above the list, D-123).
+//  7. Project list (installs in the period).
 import { el, dataTable, segmented, projectList } from "../ui.js";
 import { label, fmtDay, monthKey, monthBounds, monthLabel, monthsBetween, activeFilterDims } from "../data.js";
 import { fmtInt } from "../stats.js";
@@ -149,26 +150,61 @@ export function render(main, { data, state, setState, ctx }) {
     box([el("div", { class: "card-actions", style: { marginBottom: "8px", justifyContent: "flex-start" } }, [
       segmented([["mom", "Month on month"], ["wow", "Week on week"], ["dod", "Day on day"], ["cum", "This month, cumulative"]], grain, (v) => setState({ instGrain: v }), "Grain"), grain === "dod" ? daySpanSwitch(state, setState) : null, cp.node]), chart])));
 
-  // ---------------- 3 · split: HOTO age or lane (installs this month, every cluster)
-  const split = state.instSplit === "lane" ? "lane" : "age";
-  const cats = split === "age" ? [["0", "M0 · HOTO this month"], ["1", "M1 · last month"], ["2", "M2+ · older"]] : (data.meta.lanes || []).map((l) => [l, l]);
-  const catOf = split === "age" ? (x) => String(hotoAge(x[c.installed_day], x[c.hoto_day])) : (x) => label(f, "lane", x[c.lane]);
+  // ---------------- 3 · split: HOTO age, lane or project size (installs this month, every cluster)
+  const split = ["lane", "kw"].includes(state.instSplit) ? state.instSplit : "age";
   const curAll = installed(rows, ctx.cur);
+  const kwCats = [["a", "< 3.5 kW"], ["b", "3.5–4.5 kW"], ["c", "4.5–5.5 kW"], ["d", "5.5+ kW"]];  // D-129
+  const kwOf = (x) => { const v = c.kw != null ? x[c.kw] : null; return v == null ? "u" : v < 3.5 ? "a" : v < 4.5 ? "b" : v < 5.5 ? "c" : "d"; };
+  const cats = split === "age" ? [["0", "M0 · HOTO this month"], ["1", "M1 · last month"], ["2", "M2+ · older"]]
+    : split === "kw" ? [...kwCats, ...(curAll.some((x) => kwOf(x) === "u") ? [["u", "Size not filled"]] : [])]
+    : (data.meta.lanes || []).map((l) => [l, l]);
+  const catOf = split === "age" ? (x) => String(hotoAge(x[c.installed_day], x[c.hoto_day])) : split === "kw" ? kwOf : (x) => label(f, "lane", x[c.lane]);
   const sRow = (name, xs) => { const r = { name, n: xs.length, by: {} }; for (const [k] of cats) { r.by[k] = xs.filter((x) => catOf(x) === k); r[`c_${k}`] = r.by[k].length; } return r; };
   const sRows = clusters.map((n) => sRow(n, curAll.filter((x) => cl(x) === n))).filter((r) => r.n);
   const sTot = { ...sRow("All clusters", curAll), footer: true };
   const sCell = (k, name) => (v, r) => { const xs = r.by[k], p = r.n ? (100 * xs.length) / r.n : null; if (!xs.length) return el("span", { class: "count", text: "·" });
     return el("span", { class: "split-cell" }, [r.footer ? fmtInt(xs.length) : cntBtn(xs, `${r.name} · ${name}`), el("small", { text: pctTxt(p) })]); };
   main.append(block(3, "What the installs are made of", `${ctx.curText} · ${ctx.curRange} · count and share of each cluster's installs`,
-    box([el("div", { class: "card-actions", style: { marginBottom: "8px", justifyContent: "flex-start" } }, [segmented([["age", "HOTO age"], ["lane", "Lane"]], split, (v) => setState({ instSplit: v }), "Split")]),
+    box([el("div", { class: "card-actions", style: { marginBottom: "8px", justifyContent: "flex-start" } }, [segmented([["age", "HOTO age"], ["lane", "Lane"], ["kw", "kW"]], split, (v) => setState({ instSplit: v }), "Split")]),
       dataTable([{ key: "name", label: "Cluster" }, { key: "n", label: "Installs", num: true, fmt: fmtInt }, ...cats.map(([k, name]) => ({ key: `c_${k}`, label: name, num: true, fmt: sCell(k, name) }))], sRows, { sortKey: "n", sortDir: -1, maxHeight: 520, footer: sTot })])));
 
-  // ---------------- 5 · project list (shown below the month on month)
-  const listBlock = block(6, "Installs in the period", `${fmtInt(curAll.length)} installs · ${ctx.curRange}`,
+  // ---------------- 4 · installs by IC (installation supervisor) or vendor (D-129)
+  if (c.ic != null) {
+    const who = state.instWho === "vendor" ? "vendor" : "ic", whoWord = who === "ic" ? "IC" : "Vendor";
+    const whoOf = (x) => label(f, who, x[c[who]]) || "Not mapped";
+    const lmAll = installed(rows, ctx.prevSame);
+    const names = [...new Set([...curAll, ...lmAll].map(whoOf))];
+    const wRows = names.map((name) => {
+      const cur = curAll.filter((x) => whoOf(x) === name), lm = lmAll.filter((x) => whoOf(x) === name).length;
+      const byCl = new Map(); for (const x of cur.length ? cur : lmAll.filter((y) => whoOf(y) === name)) byCl.set(cl(x), (byCl.get(cl(x)) || 0) + 1);
+      const top = [...byCl].sort((a, b) => b[1] - a[1]);
+      const r = { name, cur, n: cur.length, lm, by: {}, main: top.length ? top[0][0] + (top.length > 1 ? ` +${top.length - 1}` : "") : "–", clTip: top.map(([k, v]) => `${k} ${v}`).join(" · ") };
+      for (const k of ["0", "1", "2"]) { r.by[k] = cur.filter((x) => String(hotoAge(x[c.installed_day], x[c.hoto_day])) === k); r[`c_${k}`] = r.by[k].length; }
+      return r;
+    });
+    const wTot = { name: `All ${who === "ic" ? "ICs" : "vendors"}`, n: curAll.length, lm: lmAll.length, by: {}, footer: true, main: "" };
+    for (const k of ["0", "1", "2"]) { wTot.by[k] = curAll.filter((x) => String(hotoAge(x[c.installed_day], x[c.hoto_day])) === k); wTot[`c_${k}`] = wTot.by[k].length; }
+    const mapped = curAll.filter((x) => whoOf(x) !== "Not mapped").length;
+    const wCols = [
+      { key: "name", label: whoWord, tip: who === "ic" ? "Installation supervisor on the project (blank = Not mapped)" : "First installation vendor on the project (blank = Not mapped)" },
+      { key: "main", label: "Main cluster", tip: "The cluster with most of their installs in the period; +N = installs in N more clusters", fmt: (v, r) => (r.footer ? "" : el("span", { "data-tip": r.clTip, text: v })) },
+      { key: "n", label: "Installs", num: true, fmt: (v, r) => (r.footer ? fmtInt(v) : cntBtn(r.cur, `${r.name} · installs ${ctx.curText}`)) },
+      { key: "lm", label: "Same days last month", num: true, fmt: fmtInt },
+      { key: "dl", label: "Change", num: true, tip: "Installs vs the same days last month", fmt: (v, r) => { const d = M.delta(r.n, r.lm, "count", "up"); return d ? el("span", { class: `delta ${d.tone}`, text: `${d.arrow} ${d.text}` }) : "–"; } },
+      ...[["0", "M0 · HOTO this month"], ["1", "M1 · last month"], ["2", "M2+ · older"]].map(([k, name]) => ({ key: `c_${k}`, label: name, num: true, fmt: sCell(k, name) })),
+    ];
+    wRows.forEach((r) => { r.dl = r.lm ? (r.n - r.lm) / r.lm : null; });
+    main.append(block(4, "Installs by IC / vendor", `${ctx.curText} · ${ctx.curRange} · ${who === "ic" ? "IC" : "vendor"} filled on ${fmtInt(mapped)} of ${fmtInt(curAll.length)} installs · count and HOTO-age share of each one's installs · click a count for its projects`,
+      box([el("div", { class: "card-actions", style: { marginBottom: "8px", justifyContent: "flex-start" } }, [segmented([["ic", "IC"], ["vendor", "Vendor"]], who, (v) => setState({ instWho: v }), "By")]),
+        dataTable(wCols, wRows, { sortKey: "n", sortDir: -1, maxHeight: 520, footer: wTot })])));
+  }
+
+  // ---------------- 7 · project list (shown below the month on month)
+  const listBlock = block(7, "Installs in the period", `${fmtInt(curAll.length)} installs · ${ctx.curRange}`,
     box(projectList(list.cols, curAll.map(list.row), { searchKeys: list.cols.filter((x) => !x.num).map((x) => x.key), sortKey: "installed", sortDir: -1, filename: `installs_${ctx.key}.csv`, noun: "installs" })));
   main.append(listBlock);  // the month on month goes in above it (D-123)
 
-  // ---------------- 4 · month on month (inserted above the list, D-123)
+  // ---------------- 5 / 6 · people and month on month (inserted above the list, D-123)
   const metrics = [
     { id: "inst", label: "Installations", src: "f", kind: "count", good: "up", value: (rs, r) => installed(rs, r).length, pick: installed, hint: "Installation task 039B done" },
     { id: "m0", label: "Installs · M0 (HOTO this month)", src: "f", kind: "count", good: "up", value: (rs, r) => byAge(0)(rs, r).length, pick: byAge(0), share: (rs, r) => { const t = installed(rs, r).length; return t ? (100 * byAge(0)(rs, r).length) / t : null; }, shareTip: "Share of that month's installations" },
@@ -176,8 +212,8 @@ export function render(main, { data, state, setState, ctx }) {
     { id: "m2", label: "Installs · M2+ (older HOTOs)", src: "f", kind: "count", good: "up", value: (rs, r) => byAge(2)(rs, r).length, pick: byAge(2), share: (rs, r) => { const t = installed(rs, r).length; return t ? (100 * byAge(2)(rs, r).length) / t : null; }, shareTip: "Share of that month's installations" },
   ];
   const pSrc = { f: { file: f, ci: c, rows: scoped, list } };
-  main.insertBefore(block(4, "People: COM / SOH / ZOH / AD / AVP", `${ctx.curText} · ${ctx.curRange} · pick a level and a metric: leaderboard / laggerboard on that metric (counts on the change vs the same days last month, rates and TATs on their value; people with little volume left out), every metric in the table below · AD / AVP once the mapping is shared`,
+  main.insertBefore(block(5, "People: COM / SOH / ZOH / AD / AVP", `${ctx.curText} · ${ctx.curRange} · pick a level and a metric: leaderboard / laggerboard on that metric (counts on the change vs the same days last month, rates and TATs on their value; people with little volume left out), every metric in the table below · AD / AVP once the mapping is shared`,
     peopleBoard(metrics, ctx, pSrc, { state, setState, page: "inst" })), listBlock);  // D-126
-  main.insertBefore(block(5, "Month on month", `${planSet.size ? "Plan clusters · " : ""}installations by HOTO age · month to date and full months, last 6 months`,
+  main.insertBefore(block(6, "Month on month", `${planSet.size ? "Plan clusters · " : ""}installations by HOTO age · month to date and full months, last 6 months`,
     momTables(metrics, ctx, pSrc, { state, setState })), listBlock);
 }

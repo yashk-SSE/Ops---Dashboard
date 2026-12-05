@@ -139,6 +139,7 @@ def transform(rows: list[dict], today: date) -> tuple[list[dict], dict]:
             "project_status": r.get("project_status"), "region": region, "city": (r.get("city") or "").strip() or "Unknown", "cluster": cf(r),
             "cell": r.get("cell_name") or "No cell", "com": names(r.get("com"), r.get("spo")) or "Not mapped",
             "soh": names(r.get("soh")) or "Not mapped", "zoh": names(r.get("zoh")) or "Not mapped",
+            "ic": (r.get("ic_name") or "").strip() or "Not mapped", "vendor": (r.get("vendor") or "").strip() or "Not mapped",  # D-129
             "lane": lane, "payment_lane": r.get("payment_lane") or "UNKNOWN",
             "project_size_kw": r.get("project_size_kw"), "subsidy_type": r.get("subsidy_type"),
             "installed_on": inst, "commissioned_on": comm, "hoto_on": ist_date(r.get("hoto_at")),

@@ -121,6 +121,7 @@ export function render(main, { data, state, setState, ctx }) {
     { id: "trueEsc", label: "True escalations (L2–L5 + Red Alert)", src: "e", kind: "count", good: "down", minBase: 3, value: (rs2, r) => created(rs2, r).filter((x) => x[c.true_esc]).length },
     { id: "l3plus", label: "L3–L5 (Founders, Social, Forum)", src: "e", kind: "count", good: "down", minBase: 3, value: (rs2, r) => created(rs2, r).filter((x) => L3PLUS.has(lvl(x))).length },
     { id: "tat50", label: "Closure TAT P50", src: "e", kind: "days", good: "down", value: (rs2, r) => tatSummary(closedTat(rs2, r)).p50, base: (rs2, r) => closedTat(rs2, r).length },
+    { id: "tat75", label: "Closure TAT P75", src: "e", kind: "days", good: "down", value: (rs2, r) => tatSummary(closedTat(rs2, r)).p75, base: (rs2, r) => closedTat(rs2, r).length },
     { id: "tat90", label: "Closure TAT P90", src: "e", kind: "days", good: "down", value: (rs2, r) => tatSummary(closedTat(rs2, r)).p90, base: (rs2, r) => closedTat(rs2, r).length },
   ];
   const pSrc = { e: { file: f, ci: c, rows, list } };

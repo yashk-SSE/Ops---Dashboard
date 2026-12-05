@@ -36,6 +36,15 @@ def day(d: date | None) -> int | None:
     return (d - EPOCH).days if d else None
 
 
+def kw_num(v) -> float | None:
+    """Project size as a number (the project field is text, e.g. '3.78'); anything else -> None (D-129)."""
+    try:
+        x = round(float(str(v).strip()), 2)
+    except (TypeError, ValueError):
+        return None
+    return x if 0 < x < 1000 else None
+
+
 class Dict:
     """Label -> index dictionaries per dimension."""
 
@@ -106,7 +115,8 @@ def publish_p2(today: date, since: date) -> dict:
     steps, _ = p2.current_steps(tasks)
     _, listing = p2.pending_metrics(projects, steps)
     D = Dict()
-    cols = ["region", "cluster", "cell", "lane", "payment_lane", "com", "soh", "zoh", "installed_day", "commissioned_day", "tat_days", "hoto_day", "sseid"]
+    cols = ["region", "cluster", "cell", "lane", "payment_lane", "com", "soh", "zoh", "installed_day", "commissioned_day", "tat_days", "hoto_day", "sseid",
+            "kw", "ic", "vendor"]  # D-129
     facts = []
     for p in projects:
         inst, comm = p["installed_on"], p["commissioned_on"]
@@ -114,7 +124,8 @@ def publish_p2(today: date, since: date) -> dict:
             continue
         facts.append([D("region", p["region"]), D("cluster", p["cluster"]), D("cell", p["cell"]), D("lane", p["lane"]),
                       D("payment_lane", p["payment_lane"]), D("com", p["com"]), D("soh", p["soh"]), D("zoh", p["zoh"]),
-                      day(inst), day(comm), p["tat_days"], day(p.get("hoto_on")), safe_id(p.get("sseid"))])
+                      day(inst), day(comm), p["tat_days"], day(p.get("hoto_on")), safe_id(p.get("sseid")),
+                      kw_num(p.get("project_size_kw")), D("ic", p["ic"]), D("vendor", p["vendor"])])
     pcols = ["sseid", "state", "region", "cluster", "cell", "lane", "payment_lane", "com", "soh", "zoh", "installed_day",
              "aging_days", "substage", "current_task", "task_since_day", "dependency", "sub_dependency", "ct_reason", "kw"]
     pending = []

@@ -9,7 +9,7 @@
 //  4. Where orders wait: cluster x lead stage.  5. RMs.  6. Month on month (above the list).  7. Waiting list.
 import { el, dataTable, segmented, projectList } from "../ui.js";
 import { label, matcher, monthBounds, monthLabel, fmtDay } from "../data.js";
-import { fmtInt, tatSummary } from "../stats.js";
+import { fmtInt, tatSummary, percentile } from "../stats.js";
 import * as M from "../metrics.js";
 import { momTables, block, tierTable, openList, stageMatrix, daySpanOf, daySpanSwitch, chartClusters, peopleBoard } from "../layout.js";
 import { comboChart } from "../charts.js";
@@ -41,6 +41,8 @@ export function render(main, { data, state, setState, ctx }) {
   const calls = (rs, r) => rs.filter((x) => inR(x[c.call_day], r) && x[c.first_gtg] != null);
   const gtgPct = (cs) => (cs.length ? (100 * cs.filter((x) => x[c.first_gtg] === 1).length) / cs.length : null);
   const perOrder = (cs) => { const a = cs.map((x) => x[c.attempts]).filter((v) => v != null); return a.length ? a.reduce((s, v) => s + v, 0) / a.length : null; };
+  // D-129: calls per order as percentiles (P50 / P75 / P90 of RM checklist attempts per first call), one decimal
+  const callPct = (cs, q) => { const a = cs.map((x) => x[c.attempts]).filter((v) => v != null); const v = percentile(a, q); return v == null ? null : Math.round(v * 10) / 10; };
   const win = [ctx.cols.at(0).range[0], ctx.cols.at(-1).range[1]];
   const limit = M.stuckLimit(o2h(f.facts, win), ctx);  // India, orders handed over in the last 6 full months (D-107 / D-111)
   const since = (x) => asOf - x[c.order_day];
@@ -164,9 +166,16 @@ export function render(main, { data, state, setState, ctx }) {
     { id: "o2h75", label: "Order → HOTO P75", src: "o", kind: "days", good: "down", value: (rs, r) => tatSummary(o2h(rs, r)).p75, base: (rs, r) => o2h(rs, r).length },
     { id: "o2h90", label: "Order → HOTO P90", src: "o", kind: "days", good: "down", value: (rs, r) => tatSummary(o2h(rs, r)).p90, base: (rs, r) => o2h(rs, r).length },
     { id: "o2t", label: "Order → welcome-call task P50", src: "o", kind: "days", good: "down", value: (rs, r) => tatSummary(o2t(rs, r)).p50, base: (rs, r) => o2t(rs, r).length },
+    { id: "o2t75", label: "Order → welcome-call task P75", src: "o", kind: "days", good: "down", value: (rs, r) => tatSummary(o2t(rs, r)).p75, base: (rs, r) => o2t(rs, r).length },
+    { id: "o2t90", label: "Order → welcome-call task P90", src: "o", kind: "days", good: "down", value: (rs, r) => tatSummary(o2t(rs, r)).p90, base: (rs, r) => o2t(rs, r).length },
     { id: "t2c", label: "Call task → first call saved P50", src: "o", kind: "days", good: "down", value: (rs, r) => tatSummary(t2c(rs, r)).p50, base: (rs, r) => t2c(rs, r).length },
+    { id: "t2c75", label: "Call task → first call saved P75", src: "o", kind: "days", good: "down", value: (rs, r) => tatSummary(t2c(rs, r)).p75, base: (rs, r) => t2c(rs, r).length },
+    { id: "t2c90", label: "Call task → first call saved P90", src: "o", kind: "days", good: "down", value: (rs, r) => tatSummary(t2c(rs, r)).p90, base: (rs, r) => t2c(rs, r).length },
     { id: "gtg", label: "First-call GTG", src: "o", kind: "pct", good: "up", value: (rs, r) => gtgPct(calls(rs, r)), base: (rs, r) => calls(rs, r).length },
-    { id: "att", label: "Calls per order", src: "o", kind: "num", good: "down", value: (rs, r) => perOrder(calls(rs, r)) },
+    { id: "att", label: "Calls per order (average)", src: "o", kind: "num", good: "down", value: (rs, r) => perOrder(calls(rs, r)) },
+    { id: "att50", label: "Calls per order P50", src: "o", kind: "calls", good: "down", value: (rs, r) => callPct(calls(rs, r), 0.5), base: (rs, r) => calls(rs, r).length },
+    { id: "att75", label: "Calls per order P75", src: "o", kind: "calls", good: "down", value: (rs, r) => callPct(calls(rs, r), 0.75), base: (rs, r) => calls(rs, r).length },
+    { id: "att90", label: "Calls per order P90", src: "o", kind: "calls", good: "down", value: (rs, r) => callPct(calls(rs, r), 0.9), base: (rs, r) => calls(rs, r).length },
     { id: "drop", label: "Orders dropped before HOTO", src: "o", kind: "count", good: "down", hint: "By order month: cancelled or rejected before HOTO", value: (rs, r) => orders(rs, r).filter((x) => status(x) === "Dropped").length },
   ];
   // ---------------- 7 · waiting list (the month on month goes in above it)

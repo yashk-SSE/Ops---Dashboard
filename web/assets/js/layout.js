@@ -24,6 +24,7 @@ export function fmtKind(kind, v) {
   if (kind === "pct") return fmtPct(v);
   if (kind === "days") return `${fmtD(v)} d`;
   if (kind === "num") return v.toFixed(2);  // D-124: e.g. calls per order
+  if (kind === "calls") return fmtD(v);  // D-129: calls per order percentiles: "2", "1.5"
   return fmtInt(v);
 }
 const deltaKind = (kind) => (kind === "pct" ? "pct" : kind === "days" ? "days" : "count");

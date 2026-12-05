@@ -18,8 +18,10 @@ export function p2FactList(f) {
   const c = f.ci;
   return {
     cols: [...base, { key: "hoto", label: "HOTO", ...day }, { key: "installed", label: "Installed", ...day }, { key: "commissioned", label: "Commissioned", ...day },
-      { key: "tat", label: "Install → comm. days", num: true }],
-    row: (x) => ({ ...baseRow(f, c, x), hoto: x[c.hoto_day], installed: x[c.installed_day], commissioned: x[c.commissioned_day], tat: x[c.tat_days] }),
+      { key: "tat", label: "Install → comm. days", num: true },
+      ...(c.kw != null ? [{ key: "kw", label: "kW", num: true }, { key: "ic", label: "IC" }, { key: "vendor", label: "Vendor" }] : [])],  // D-129
+    row: (x) => ({ ...baseRow(f, c, x), hoto: x[c.hoto_day], installed: x[c.installed_day], commissioned: x[c.commissioned_day], tat: x[c.tat_days],
+      kw: c.kw != null ? x[c.kw] : null, ic: c.ic != null ? dim(f, c, "ic")(x) : "", vendor: c.vendor != null ? dim(f, c, "vendor")(x) : "" }),
   };
 }
 export function p1PendingList(f) {

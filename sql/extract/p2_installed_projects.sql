@@ -8,6 +8,7 @@
 --             D-50 SOH / ZOH = project.soh / project.zoh (user ids -> names; ~99% filled vs 36% / 9% via cell roles)
 --             D-37 region = project.site_address_cluster_state (business region, e.g. 'MH West')
 --             D-38 lane inputs = payment lane (Q-1529 psu_tag rule) + LC / NC / PC flags
+--             D-129 IC = project.installation_supervisor (user name); vendor = first installation vendor
 -- Timestamps: returned in UTC (timestamptz); converted to IST once in Python.
 -- PII       : no customer name / phone / email / address selected.
 -- =============================================================================
@@ -30,6 +31,13 @@ cell_roles as (
   left join users_roles ur on u.roles = ur.roles__rid_
   where ur.roles__val_ in ('COM', 'SPO', 'SOH', 'ZOH')
   group by c._id
+),
+vendors as (  -- D-129: first installation vendor on the project (same rule as qhse_project_extra.sql)
+  select p._id as project_id, vd.installation_details_vendor_details_vendor as vendor,
+         row_number() over (partition by vd.installation_details_vendor_details__rid_
+                            order by vd.installation_details_vendor_details__index_) as rn
+  from project_installation_details_vendor_details vd
+  join project p on vd.installation_details_vendor_details__rid_ = p.installation_details_vendor_details
 )
 select
   trim(p.sseid)                                        as sseid,
@@ -47,6 +55,8 @@ select
   nullif(trim(trim(coalesce(us."firstName", '')) || ' ' || trim(coalesce(us."lastName", ''))), '') as soh,
   nullif(trim(trim(coalesce(uz."firstName", '')) || ' ' || trim(coalesce(uz."lastName", ''))), '') as zoh,
   cr.soh as cell_soh, cr.zoh as cell_zoh,
+  nullif(trim(coalesce(ic."firstName", '') || ' ' || coalesce(ic."lastName", '')), '') as ic_name,  -- D-129: installation supervisor
+  nullif(trim(v.vendor), '')                           as vendor,                                  -- D-129
   nullif(p.project_size_kw, '')                        as project_size_kw,
   case when p.finance_mode_payment_sched ilike '%Direct%' then 'DIRECT'
        when p.finance_mode_payment_sched ilike '%EMI%' then 'EMI'
@@ -72,4 +82,6 @@ left join cell c on c._id = p.cell_id
 left join cell_roles cr on cr.cell_id = p.cell_id
 left join users us on us._id = nullif(p.soh, '')
 left join users uz on uz._id = nullif(p.zoh, '')
+left join users ic on ic._id = p.installation_supervisor
+left join vendors v on v.project_id = p._id and v.rn = 1
 where coalesce(p."isDelete", '0') = '0'

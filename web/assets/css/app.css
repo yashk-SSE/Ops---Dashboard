@@ -590,8 +590,15 @@ table.data th { width: 96px; white-space: normal; text-align: center; vertical-a
 table.data thead tr:first-child > th:first-child { width: 190px; text-align: left; }
 table.data td { text-align: center; white-space: normal; overflow-wrap: anywhere; vertical-align: middle; }
 table.data td:first-child { text-align: left; overflow-wrap: break-word; }
-table.data td.num, table.data th.num { text-align: center; white-space: nowrap; }
+table.data td.num { text-align: center; white-space: nowrap; }
+/* D-130: number-column headers wrap too (they used to stay on one line and ran into the next column) */
+table.data th.num { text-align: center; white-space: normal; overflow-wrap: break-word; }
 table.data td .split-cell { white-space: nowrap; }
+/* D-130: people and month on month tables are drawn just after the page shows */
+.later-note { padding: 14px 4px; }
+/* D-130: filter row shared by some blocks of a page (State → Cluster → Payment mode) */
+.block-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 10px; }
+.block-filters .lbl { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); margin-right: 2px; }
 table.mom th, table.mom td { white-space: normal; }
 table.mom td:not(:first-child) { white-space: nowrap; }
 table.mom thead tr:first-child > th:first-child { width: 230px; }
@@ -602,3 +609,8 @@ table.data.stage-matrix td.sm .sm-l.none { font-weight: 500; color: var(--muted)
 table.data.stage-matrix td.sm.t3 .sm-l.none { color: #fff; }
 .lc { text-transform: none; }  /* D-125: plural s of an acronym in capitalised headings (RMs, HOTOs) */
 table.mom td .mom-share { color: var(--muted); font-weight: 500; font-size: 11px; }  /* D-125 */
+/* D-131: an expandable row / column (Booking Processing -> design pending / design done) */
+.row-toggle { border: 0; background: none; font: inherit; color: inherit; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; padding: 2px 4px; margin-left: -4px; border-radius: 5px; }
+.row-toggle:hover { background: var(--accent-soft); color: var(--accent-ink); }
+.sub-row { color: var(--muted); padding-left: 14px; }
+table.data th.sub-col { color: var(--muted); font-style: italic; }

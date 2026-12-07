@@ -292,13 +292,13 @@ def publish_orders(today: date, since: date) -> dict:
     rows = [r for r in rows if r["order_on"] >= trend_from or (r["hoto_on"] and r["hoto_on"] >= trend_from) or r["status"] == "Waiting"]
     D = Dict()
     cols = ["sseid", "region", "cluster", "cell", "lane", "payment_lane", "com", "soh", "zoh", "status", "stage", "oa", "rm",
-            "order_day", "hoto_day", "sc008_day", "call_day", "attempts", "first_gtg", "ngtg_bits", "reasons"]
+            "order_day", "hoto_day", "sc008_day", "call_day", "attempts", "first_gtg", "ngtg_bits", "reasons", "stage_day", "design_done"]
     b = lambda v: None if v is None else (1 if v else 0)
     facts = [[safe_id(r["sseid"]) if r["sseid"] else None, D("region", r["region"]), D("cluster", r["cluster"]), D("cell", r["cell"]), D("lane", r["lane"]),
               D("payment_lane", r["payment_lane"]), D("com", r["com"]), D("soh", r["soh"]), D("zoh", r["zoh"]), D("status", r["status"]),
               D("stage", r["stage"]), b(r["oa"]), D("rm", r["rm"]), day(r["order_on"]), day(r["hoto_on"]), day(r["sc008_on"]), day(r["call_on"]),
               r["attempts"], b(r["first_gtg"]), r["ngtg_bits"],
-              ",".join(str(D("reason", x)) for x in r["reasons"]) or None] for r in rows]
+              ",".join(str(D("reason", x)) for x in r["reasons"]) or None, day(r["stage_on"]), b(r["design_done"])] for r in rows]
     size = write("orders.json", {"section": "orders", "extracted_at": extracted_at, "dims": D.values, "cols": cols, "facts": facts,
                                  "wait_stages": orders.WAIT_STAGES, "rm_sections": [label for _, label in p1.RM_SECTIONS], "data_quality": dq})
     return {"rows": len(facts), "bytes": size, "extracted_at": extracted_at}

@@ -1,8 +1,9 @@
 // Installations vs plan V3 (D-111): "Are we installing to plan, and what should each cluster push?"
 //  1. Cluster table vs the install plan (Base / Aggressive switch in the top bar), folded by the plan's own groups
 //     (Mature OA / OA since Sep / OA from Oct) plus "Not in the plan" (actuals only). M0 / M1 / M2+ done vs plan MTD,
-//     ready to install and stuck; a cluster's name opens its push panel.
+//     ready to install and the live pipeline as Pre-RTI / RTI / Post-RTI (D-132, replaced Stuck); a cluster's name opens its push panel.
 //  2. Trend: installs vs plan by day / week / month, or this month cumulative.
+//     1 and 2 share a filter row: State -> Cluster -> Payment mode (D-132); a payment mode turns the plan off (it is per cluster).
 //  3. Split: installs by HOTO age (M0 / M1 / M2+), by lane or by project size (kW groups, D-129).
 //  4. Installs by IC (installation supervisor) or vendor (D-129).  5. People.  6. Month on month (above the list, D-123).
 //  7. Project list (installs in the period).
@@ -10,7 +11,7 @@ import { el, dataTable, segmented, projectList } from "../ui.js";
 import { label, fmtDay, monthKey, monthBounds, monthLabel, monthsBetween, activeFilterDims } from "../data.js";
 import { fmtInt } from "../stats.js";
 import * as M from "../metrics.js";
-import { momTables, block, tierTable, openList, daySpanOf, daySpanSwitch, chartClusters, peopleBoard } from "../layout.js";
+import { momTables, block, tierTable, openList, daySpanOf, daySpanSwitch, peopleBoard, blockFilters } from "../layout.js";
 import { lineChart, comboChart } from "../charts.js";
 import { p2FactList } from "../lists.js";
 import { pushModel, openClusterPanel, countBtn } from "../push.js";
@@ -39,7 +40,7 @@ export function render(main, { data, state, setState, ctx }) {
   const planMonth = (data.plan.months || {})[ctx.key];
   const otherFilters = activeFilterDims(state.filters).filter((k) => !PLAN_FILTERS.has(k));
   const usePlan = !!planMonth && !otherFilters.length;
-  const installed = (rs, r) => rs.filter((x) => inR(x[c.installed_day], r));
+  const installed = M.memoRange((rs, r) => rs.filter((x) => inR(x[c.installed_day], r)));
   const byAge = (k) => (rs, r) => installed(rs, r).filter((x) => hotoAge(x[c.installed_day], x[c.hoto_day]) === k);
   const openRows = (title, xs) => openList({ title, sub: `${fmtInt(xs.length)} installs`, cols: list.cols, rows: xs.map(list.row), filename: `${title.replace(/\W+/g, "_").toLowerCase()}.csv` });
   const cntBtn = (xs, title) => (xs.length ? el("button", { type: "button", class: "link-btn", text: fmtInt(xs.length), onclick: (e) => { e.stopPropagation(); openRows(title, xs); } }) : el("span", { class: "count", text: "0" }));
@@ -49,12 +50,27 @@ export function render(main, { data, state, setState, ctx }) {
   const left = Math.max(1, ctx.days - ctx.dayN);
   const push = pushModel(data, state, ctx);
   const clusters = [...new Set([...rows.map(cl), ...push.clusters])].filter((k) => !SKIP.has(k));  // + clusters with only old pending projects
-  const cRows = clusters.map((name) => {
-    const rs = rows.filter((x) => cl(x) === name), pc = usePlan ? planMonth.clusters[name] : null;
+  // D-132: table 1 and graph 2 share one filter row (State -> Cluster -> Payment mode); it also narrows the pipeline columns.
+  // The plan is per cluster, so picking a payment mode turns it off for both.
+  const bf = blockFilters(state, setState, "inst", f, rows, { title: "Table 1 + graph 2" });
+  const rows1 = bf.note ? rows.filter(bf.keep) : rows, payPicked = bf.has("payment_lane"), usePlan1 = usePlan && !payPicked;
+  const pKeep = bf.keepIn(data.p1, data.p1.pci), pipeOf = (name) => (bf.note ? push.of(name).filter(pKeep) : push.of(name));
+  const clusters1 = bf.note ? [...new Set([...rows1.map(cl), ...push.clusters.filter((k) => pipeOf(k).length)])].filter((k) => !SKIP.has(k)) : clusters;
+  const rtiOf = (x) => { const s = push.stageOf(x); return M.RTI_GROUPS.findIndex((g) => g.stages.includes(s)); };
+  const allPipe = clusters1.flatMap(pipeOf);
+  const omsMix = (gi) => {  // the OMS statuses a phase covers right now (1% or more of it)
+    const xs = allPipe.filter((x) => rtiOf(x) === gi), m = new Map();
+    for (const x of xs) { const s = label(data.p1, "status", x[data.p1.pci.status]) || "No status"; m.set(s, (m.get(s) || 0) + 1); }
+    return xs.length ? [...m].sort((a, b) => b[1] - a[1]).filter(([, n]) => n / xs.length >= 0.01).map(([s, n]) => `${s} ${Math.round((100 * n) / xs.length)}%`).join(", ") : "none now";
+  };
+  const cRows = clusters1.map((name) => {
+    const rs = M.groupBy(rows1, cl)(name), pc = usePlan1 ? planMonth.clusters[name] : null;
+    const pipe = pipeOf(name), ph = [0, 1, 2].map((k) => pipe.filter((x) => rtiOf(x) === k));
     const cur = installed(rs, ctx.cur), lm = installed(rs, ctx.prevSame).length;
     const age = [0, 1, 2].map((k) => cur.filter((x) => hotoAge(x[c.installed_day], x[c.hoto_day]) === k));
     const r = { name, cur, mtd: cur.length, lm, age, yday: rs.filter((x) => x[c.installed_day] === last).length, rate: cur.length / Math.max(1, ctx.dayN),
-      ready: push.ready(name).length, stuck: push.stuck(name).length, group: pc ? (pc.group || "Plan") : "Not in the plan" };
+      readyXs: pipe.filter(push.isReady), ph, pre: ph[0].length, rti: ph[1].length, post: ph[2].length, group: pc ? (pc.group || "Plan") : "Not in the plan" };
+    r.ready = r.readyXs.length;
     if (pc) {
       r.plan = pc.base_total; r.exp = pc.base_cum ? pc.base_cum[dIdx] : (pc.base_total * ctx.dayN) / ctx.days;
       r.dayPlan = pc.base_cum ? pc.base_cum[dIdx] - (dIdx ? pc.base_cum[dIdx - 1] : 0) : pc.base_total / ctx.days;
@@ -75,7 +91,7 @@ export function render(main, { data, state, setState, ctx }) {
       cntBtn(r.age[k], `${r.name} · ${["M0", "M1", "M2+"][k]} installs`), exp != null ? el("small", { class: `t-${tone(p)}`, text: `/ ${Math.round(exp)}` }) : null]);
   };
   const cols = [
-    { key: "name", label: "Cluster", tip: "Click a cluster for what to push: ready to install, stuck, and where its pipeline waits",
+    { key: "name", label: "Cluster", tip: "Click a cluster for what to push: ready to install, stuck, and where its pipeline waits (the panel ignores the filter row)",
       fmt: (n, r) => (r.footer ? n : el("button", { type: "button", class: "cl-btn", text: n, onclick: (e) => { e.stopPropagation(); panelFor(r); } })) },
     { key: "group", label: "Plan group", tip: "The install plan's cluster groups (Mature OA / OA since Sep / OA from Oct); clusters without a plan this month: Not in the plan" },
     { key: "plan", label: "Plan", num: true, tip: `The month's ${planWord} install plan`, fmt: (v) => (v == null ? "–" : fmtInt(v)) },
@@ -89,15 +105,16 @@ export function render(main, { data, state, setState, ctx }) {
     { key: "a1", label: "M1", num: true, tip: "Installs of last month's HOTOs: done / expected by today", fmt: ageCell(1) },
     { key: "a2", label: "M2+", num: true, tip: "Installs of older HOTOs: done / expected by today", fmt: ageCell(2) },
     { key: "ready", label: "Ready to install", num: true, tip: "Active, RTI done (design approved, sanction letter, payment ready), not installed: push these to installation now",
-      fmt: (n, r) => (r.footer ? fmtInt(n) : countBtn(n, () => push.openRows(`${r.name} · ready to install`, push.ready(r.name)))) },
-    { key: "stuck", label: "Stuck", num: true, tip: `Active, not installed, past its stage's limit in days from HOTO (stuck rule: ${M.stuckShort(ctx)})`,
-      fmt: (n, r) => (r.footer ? fmtInt(n) : countBtn(n, () => push.openRows(`${r.name} · stuck`, push.stuck(r.name)))) },
+      fmt: (n, r) => (r.footer ? fmtInt(n) : countBtn(n, () => push.openRows(`${r.name} · ready to install`, r.readyXs))) },
+    // D-132: the live pipeline in three phases (replaced Stuck); they add up to every active project with HOTO done, not installed
+    ...M.RTI_GROUPS.map((g, k) => ({ key: ["pre", "rti", "post"][k], label: `${g.name} projects`, num: true, tip: `${g.tip}.\nOur stages: ${g.stages.join(", ")}.\nOMS status now: ${omsMix(k)}.${k ? "\nReady to install = RTI + Post-RTI." : ""}`,
+      fmt: (n, r) => (r.footer ? fmtInt(n) : countBtn(n, () => push.openRows(`${r.name} · ${g.name}`, r.ph[k]))) })),
     { key: "yday", label: "Yesterday", num: true, fmt: (v, r) => (r.dayPlan == null ? fmtInt(v) : el("span", { class: v < Math.floor(r.dayPlan) ? "t-bad" : "t-good", "data-tip": `${fmtInt(v)} installed on ${fmtDay(last)} vs ${r.dayPlan.toFixed(1)} planned`, text: `${v} / ${Math.round(r.dayPlan)}` })) },
   ];
   cRows.forEach((r) => { r.a0 = r.age[0].length; r.a1 = r.age[1].length; r.a2 = r.age[2].length; });
   const totalOf = (rs, name) => {
     const s = (k) => rs.reduce((a, r) => a + (r[k] || 0), 0), withPlan = rs.filter((r) => r.plan != null);
-    const t = { footer: true, name, mtd: s("mtd"), lm: s("lm"), yday: s("yday"), ready: s("ready"), stuck: s("stuck"), a0: s("a0"), a1: s("a1"), a2: s("a2"), rate: s("mtd") / Math.max(1, ctx.dayN) };
+    const t = { footer: true, name, mtd: s("mtd"), lm: s("lm"), yday: s("yday"), ready: s("ready"), pre: s("pre"), rti: s("rti"), post: s("post"), a0: s("a0"), a1: s("a1"), a2: s("a2"), rate: s("mtd") / Math.max(1, ctx.dayN) };
     if (withPlan.length) {
       t.plan = withPlan.reduce((a, r) => a + r.plan, 0); t.exp = withPlan.reduce((a, r) => a + r.exp, 0); t.dayPlan = withPlan.reduce((a, r) => a + r.dayPlan, 0);
       const done = withPlan.reduce((a, r) => a + r.mtd, 0);
@@ -108,24 +125,27 @@ export function render(main, { data, state, setState, ctx }) {
   };
   const sumParts = (t) => [el("span", {}, ["Installs ", el("b", { text: fmtInt(t.mtd) })]), t.exp != null ? el("span", {}, ["Plan MTD ", el("b", { text: fmtInt(Math.round(t.exp)) })]) : null,
     t.ach != null ? el("span", { class: `pill ${tone(t.ach)}`, text: `${pctTxt(t.ach)} achieved` }) : null,
-    el("span", {}, ["Ready ", el("b", { text: fmtInt(t.ready) })]), el("span", {}, ["Stuck ", el("b", { text: fmtInt(t.stuck) })])];
+    el("span", {}, ["Ready ", el("b", { text: fmtInt(t.ready) })]), el("span", {}, ["Pre-RTI ", el("b", { text: fmtInt(t.pre) }), " · RTI ", el("b", { text: fmtInt(t.rti) }), " · Post-RTI ", el("b", { text: fmtInt(t.post) })])];
   const planRowsAll = cRows.filter((r) => r.plan != null), allT = totalOf(cRows, "All clusters"), planT = totalOf(planRowsAll, "Plan clusters");
   const method = el("span", { class: "pill info", "data-tip": "How the plan is built (Nov26_Install_Plan_v3, Prasanna R): installs = M0 (HOTOs of the month × lane mix × lane M0 rate) + M1 (last month's HOTOs × lane M0+M1 rate − what they already installed) + M2+ (older pending pool × decay). Base rates are mostly the Aug–Oct average; aggressive = the best month since Opening Act. The daily curve follows the Aug–Oct install-day shape with Diwali factors.", text: "How the plan is built" });
-  main.append(block(1, "Installations vs plan by cluster", usePlan ? `${ctx.curText} · ${ctx.curRange} · ${planWord} plan (switch at the top) · click a cluster for what to push, a count for its installs` : `${ctx.curText} · actuals only (${planMonth ? "the plan is per cluster: clear the lane / payment / COM / SOH / ZOH / cell filters" : "no install plan loaded for this month"})`,
+  main.append(block(1, "Installations vs plan by cluster", `${usePlan1 ? `${ctx.curText} · ${ctx.curRange} · ${planWord} plan (switch at the top) · click a cluster for what to push, a count for its installs` : `${ctx.curText} · actuals only (${!planMonth ? "no install plan loaded for this month" : payPicked ? "the plan is per cluster, not per payment mode: clear the payment mode in the filter row" : "the plan is per cluster: clear the lane / payment / COM / SOH / ZOH / cell filters"})`}${bf.note}`,
+    bf.node,
     el("div", { class: "card-actions", style: { marginBottom: "8px", justifyContent: "flex-start" } }, [
-      el("span", { class: "count", text: usePlan ? `All clusters: ${fmtInt(allT.mtd)} installs · plan clusters ${fmtInt(planT.mtd)} of ${fmtInt(Math.round(planT.exp || 0))} plan MTD (${pctTxt(planT.ach)} achieved) · required run rate ${planT.need != null ? planT.need.toFixed(1) : "–"}/day` : `All clusters: ${fmtInt(allT.mtd)} installs` }), usePlan ? method : null]),
+      el("span", { class: "count", text: usePlan1 ? `All clusters: ${fmtInt(allT.mtd)} installs · plan clusters ${fmtInt(planT.mtd)} of ${fmtInt(Math.round(planT.exp || 0))} plan MTD (${pctTxt(planT.ach)} achieved) · required run rate ${planT.need != null ? planT.need.toFixed(1) : "–"}/day` : `All clusters: ${fmtInt(allT.mtd)} installs` }), usePlan1 ? method : null]),
     tierTable({ rows: cRows, cols, totalOf, sumParts, tier: state.tier, onTier: (v) => setState({ tier: v }), sortKey: "mtd", sortDir: -1 })));
 
   // ---------------- 2 · trend: installs vs plan (plan clusters)
   const grain = ["dod", "wow", "mom", "cum"].includes(state.instGrain) ? state.instGrain : "dod";
-  // D-125: the graph's own cluster picker narrows its bars and plan line
-  const cp = chartClusters(state, setState, "inst", rows.map(cl));
-  const planSet = new Set(planRowsAll.map((r) => r.name).filter(cp.keep));
-  const scoped = planSet.size ? rows.filter((x) => planSet.has(cl(x))) : rows.filter((x) => cp.keep(cl(x)));
+  // D-132: the graph follows the filter row of table 1 (it replaced the graph's own cluster picker); plan clusters stay the base
+  const planSet = new Set(planRowsAll.map((r) => r.name));
+  const scoped = planSet.size ? rows1.filter((x) => planSet.has(cl(x))) : rows1;
+  // People and month on month keep the whole page's rows (plan clusters when there is a plan), not the filter row
+  const planAll = usePlan ? new Set(Object.keys(planMonth.clusters).filter((k) => clusters.includes(k))) : new Set();
+  const scopedAll = planAll.size ? rows.filter((x) => planAll.has(cl(x))) : rows;
   const byDay = new Map(); for (const x of scoped) { const d = x[c.installed_day]; if (d != null) byDay.set(d, (byDay.get(d) || 0) + 1); }
   const dayTarget = (d) => {
     const k = monthKey(d), pm = (data.plan.months || {})[k];
-    if (!pm || !planSet.size || otherFilters.length) return null;
+    if (!pm || !planSet.size || otherFilters.length || payPicked) return null;
     const [a, b] = monthBounds(k), i = d - a, n = b - a + 1;
     return [...planSet].reduce((s, name) => { const pc = pm.clusters[name]; if (!pc) return s; return s + (pc.base_cum ? pc.base_cum[Math.min(i, pc.base_cum.length - 1)] - (i ? pc.base_cum[Math.min(i - 1, pc.base_cum.length - 1)] : 0) : pc.base_total / n); }, 0);
   };
@@ -133,11 +153,11 @@ export function render(main, { data, state, setState, ctx }) {
   if (grain === "cum") {
     const [a] = monthBounds(ctx.key), days = Array.from({ length: ctx.days }, (_, i) => i + 1);
     const act = []; let run = 0; for (const d of days) { if (a + d - 1 > last) { act.push(null); continue; } run += byDay.get(a + d - 1) || 0; act.push(run); }
-    const cumOf = (field, total) => days.map((d) => planRowsAll.filter((r) => cp.keep(r.name)).reduce((s, r) => { const pc = planMonth.clusters[r.name]; return s + (pc[field] ? pc[field][Math.min(d, pc[field].length) - 1] : (pc[total] * d) / ctx.days); }, 0));
-    chart = usePlan ? lineChart(days.map(String), [{ label: "Actual", data: act, color: "--series-1" },
+    const cumOf = (field, total) => days.map((d) => planRowsAll.reduce((s, r) => { const pc = planMonth.clusters[r.name]; return s + (pc[field] ? pc[field][Math.min(d, pc[field].length) - 1] : (pc[total] * d) / ctx.days); }, 0));
+    chart = usePlan1 ? lineChart(days.map(String), [{ label: "Actual", data: act, color: "--series-1" },
       { label: `${planWord[0].toUpperCase()}${planWord.slice(1)} plan`, data: cumOf("base_cum", "base_total").map(Math.round), color: "--series-2" },
       { label: ctx.planMode === "aggr" ? "Base plan" : "Aggressive plan", data: cumOf("aggr_cum", "aggr_total").map(Math.round), color: "--series-3" }], { yFormat: (v) => fmtInt(v), height: 290 })
-      : el("div", { class: "count", text: "No plan for this month." });
+      : el("div", { class: "count", text: payPicked ? "The plan is per cluster, not per payment mode: clear the payment mode to see it." : "No plan for this month." });
   } else {
     const labels = [], act = [], tgt = [];
     if (grain === "dod") for (let d = last - (daySpanOf(state) - 1); d <= last; d++) { labels.push(fmtDay(d).slice(0, 6)); act.push(byDay.get(d) || 0); const t = dayTarget(d); tgt.push(t == null ? null : Math.round(t)); }
@@ -146,9 +166,9 @@ export function render(main, { data, state, setState, ctx }) {
     const hasT = tgt.some((v) => v != null);
     chart = comboChart(labels, { label: "Installs", data: act, color: "--series-1" }, hasT ? { label: `${planWord[0].toUpperCase()}${planWord.slice(1)} plan`, data: tgt, color: "--series-2" } : null, { yFormat: (v) => fmtInt(v), height: 290 });
   }
-  main.append(block(2, "Installs vs plan over time", `${planSet.size ? `${planSet.size} plan clusters` : "All clusters"}${cp.note} · ${grain === "cum" ? "this month, cumulative" : "bars = installs, dashed = the plan (its daily curve)"} · plan only for months that have one`,
+  main.append(block(2, "Installs vs plan over time", `${planSet.size ? `${planSet.size} plan clusters` : "All clusters"} · follows the filters above table 1${bf.note} · ${grain === "cum" ? "this month, cumulative" : "bars = installs, dashed = the plan (its daily curve)"} · plan only for months that have one`,
     box([el("div", { class: "card-actions", style: { marginBottom: "8px", justifyContent: "flex-start" } }, [
-      segmented([["mom", "Month on month"], ["wow", "Week on week"], ["dod", "Day on day"], ["cum", "This month, cumulative"]], grain, (v) => setState({ instGrain: v }), "Grain"), grain === "dod" ? daySpanSwitch(state, setState) : null, cp.node]), chart])));
+      segmented([["mom", "Month on month"], ["wow", "Week on week"], ["dod", "Day on day"], ["cum", "This month, cumulative"]], grain, (v) => setState({ instGrain: v }), "Grain"), grain === "dod" ? daySpanSwitch(state, setState) : null]), chart])));
 
   // ---------------- 3 · split: HOTO age, lane or project size (installs this month, every cluster)
   const split = ["lane", "kw"].includes(state.instSplit) ? state.instSplit : "age";
@@ -160,7 +180,7 @@ export function render(main, { data, state, setState, ctx }) {
     : (data.meta.lanes || []).map((l) => [l, l]);
   const catOf = split === "age" ? (x) => String(hotoAge(x[c.installed_day], x[c.hoto_day])) : split === "kw" ? kwOf : (x) => label(f, "lane", x[c.lane]);
   const sRow = (name, xs) => { const r = { name, n: xs.length, by: {} }; for (const [k] of cats) { r.by[k] = xs.filter((x) => catOf(x) === k); r[`c_${k}`] = r.by[k].length; } return r; };
-  const sRows = clusters.map((n) => sRow(n, curAll.filter((x) => cl(x) === n))).filter((r) => r.n);
+  const sRows = clusters.map((n) => sRow(n, M.groupBy(curAll, cl)(n))).filter((r) => r.n);
   const sTot = { ...sRow("All clusters", curAll), footer: true };
   const sCell = (k, name) => (v, r) => { const xs = r.by[k], p = r.n ? (100 * xs.length) / r.n : null; if (!xs.length) return el("span", { class: "count", text: "·" });
     return el("span", { class: "split-cell" }, [r.footer ? fmtInt(xs.length) : cntBtn(xs, `${r.name} · ${name}`), el("small", { text: pctTxt(p) })]); };
@@ -211,9 +231,9 @@ export function render(main, { data, state, setState, ctx }) {
     { id: "m1", label: "Installs · M1 (HOTO last month)", src: "f", kind: "count", good: "up", value: (rs, r) => byAge(1)(rs, r).length, pick: byAge(1), share: (rs, r) => { const t = installed(rs, r).length; return t ? (100 * byAge(1)(rs, r).length) / t : null; }, shareTip: "Share of that month's installations" },
     { id: "m2", label: "Installs · M2+ (older HOTOs)", src: "f", kind: "count", good: "up", value: (rs, r) => byAge(2)(rs, r).length, pick: byAge(2), share: (rs, r) => { const t = installed(rs, r).length; return t ? (100 * byAge(2)(rs, r).length) / t : null; }, shareTip: "Share of that month's installations" },
   ];
-  const pSrc = { f: { file: f, ci: c, rows: scoped, list } };
+  const pSrc = { f: { file: f, ci: c, rows: scopedAll, list } };
   main.insertBefore(block(5, "People: COM / SOH / ZOH / AD / AVP", `${ctx.curText} · ${ctx.curRange} · pick a level and a metric: leaderboard / laggerboard on that metric (counts on the change vs the same days last month, rates and TATs on their value; people with little volume left out), every metric in the table below · AD / AVP once the mapping is shared`,
     peopleBoard(metrics, ctx, pSrc, { state, setState, page: "inst" })), listBlock);  // D-126
-  main.insertBefore(block(6, "Month on month", `${planSet.size ? "Plan clusters · " : ""}installations by HOTO age · month to date and full months, last 6 months`,
+  main.insertBefore(block(6, "Month on month", `${planAll.size ? "Plan clusters · " : ""}installations by HOTO age · month to date and full months, last 6 months`,
     momTables(metrics, ctx, pSrc, { state, setState })), listBlock);
 }

@@ -112,8 +112,8 @@ export function dataTable(columns, rows, opts = {}) {
   const limit = opts.limit || 500;
   function render() {
     thead.replaceChildren(el("tr", {}, columns.map((c) => el("th", {
-      class: `${c.num ? "num " : ""}sortable`, "data-tip": c.tip || null,
-      onclick: () => { state.dir = state.key === c.key ? -state.dir : (c.num ? -1 : 1); state.key = c.key; render(); },
+      class: `${c.num ? "num " : ""}${opts.noSort ? "" : "sortable"}`, "data-tip": c.tip || null,
+      onclick: opts.noSort ? null : () => { state.dir = state.key === c.key ? -state.dir : (c.num ? -1 : 1); state.key = c.key; render(); },
     }, [...caps(c.label), state.key === c.key ? (state.dir > 0 ? " ▲" : " ▼") : null]))));
     let data = rows;
     if (state.key) {

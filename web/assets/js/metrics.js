@@ -7,6 +7,48 @@ export function ranges(meta, period) {
 }
 export const inRange = (d, [a, b]) => d != null && d >= a && d <= b;
 
+/**
+ * D-130: remembers what a (rows, range) -> result function returned for the same rows array and range, so the month on month and
+ * the people tables don't re-scan every row for P50, P75, P90 and their bases. Results are shared: treat them as read-only.
+ */
+export function memoRange(fn) {
+  const cache = new WeakMap();
+  return (rs, r) => {
+    let m = cache.get(rs);
+    if (!m) { m = new Map(); cache.set(rs, m); }
+    const k = r ? `${r[0]}:${r[1]}` : "";
+    let v = m.get(k);
+    if (v === undefined) { v = fn(rs, r); m.set(k, v); }
+    return v;
+  };
+}
+
+// D-110 / D-132: the HOTO -> install pipeline in three phases, by the project's next pending step (our stages, stage-glossary.md)
+export const RTI_GROUPS = [
+  { name: "Pre-RTI", stages: ["Design approval", "Bill correction done", "Sanction (permit)", "Payment ready (P1 collected / RFD)"],
+    tip: "Active, HOTO done, not installed, RTI not done yet: waiting for design approval (task 020), bill correction (P020 load / P012 name / P031 phase change, only with an LC / NC / PC), the sanction letter (NM105 / NM105A / NM008) or payment ready (Direct 025A / 025B · NBFC lender RFD, else E004A / E004 · PSU PSUN004)" },
+  { name: "RTI", stages: ["Payment 1 reflected", "ERP raised"],
+    tip: "Active, RTI done (design approved + sanction + payment ready), not installed: waiting for Payment 1 reflected (task 027) or ERP raised (task 022, BOM)" },
+  { name: "Post-RTI", stages: ["Installation planned", "Installation done"],
+    tip: "Active, ERP raised, not installed: waiting for installation planned (032B / NM054C) or installation done (039B)" },
+];
+
+// D-130: one pass that splits rows by a key (cluster, RM, ...), keeping their order; tables then read a group instead of
+// filtering all rows once per name. by(name) returns the group (shared: don't sort or change it in place), or an empty list.
+// Remembered per rows array and key function, so M.groupBy(rows, cl)(name) inside a per-cluster loop groups only once.
+const groupCache = new WeakMap();
+export function groupBy(rs, keyOf) {
+  let perFn = groupCache.get(rs);
+  if (!perFn) { perFn = new WeakMap(); groupCache.set(rs, perFn); }
+  let by = perFn.get(keyOf);
+  if (by) return by;
+  const m = new Map();
+  for (const x of rs) { const k = keyOf(x); const a = m.get(k); if (a) a.push(x); else m.set(k, [x]); }
+  by = (k) => m.get(k) || [];
+  perFn.set(keyOf, by);
+  return by;
+}
+
 // ---------------- P2 (install -> commissioning) ----------------
 export function p2Rows(data, state) {
   const f = data.p2;
@@ -21,7 +63,15 @@ export function p2Count(data, rows, col, range) {
   return rows.filter((r) => inRange(r[ci[col]], range)).length;
 }
 // HOTO -> install for projects INSTALLED in the range (closed-case basis, D-10).
+const h2iMemo = new WeakMap();  // D-130: same rows + range -> same summary
 export function hotoToInstall(data, rows, range) {
+  let m = h2iMemo.get(rows);
+  if (!m) { m = new Map(); h2iMemo.set(rows, m); }
+  const k = range ? `${range[0]}:${range[1]}` : "";
+  if (!m.has(k)) m.set(k, hotoToInstall_(data, rows, range));
+  return m.get(k);
+}
+function hotoToInstall_(data, rows, range) {
   const ci = data.p2.ci;
   const t = [];
   for (const r of rows) {

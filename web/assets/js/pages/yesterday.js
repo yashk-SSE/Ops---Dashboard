@@ -117,7 +117,7 @@ export function render(main, { data, state, ctx }) {
   const pendAt = (d) => { let n = pendNow.length; for (const x of p2r) { const i = x[c2.installed_day], c = x[c2.commissioned_day]; if (i != null && i > d && c == null) n -= 1; else if (i != null && i <= d && c != null && c > d) n += 1; } return n; };
   const openEscAt = (d, onlyTrue) => er.filter((x) => (!onlyTrue || x[ce.true_esc]) && x[ce.created_day] != null && x[ce.created_day] <= d && (x[ce.closed_day] != null ? x[ce.closed_day] > d : x[ce.is_open]));
   const backlog = [
-    { label: "Not yet installed", at: pipeAt, hint: "Handed over, not installed, at the end of the day. Rebuilt from today's list and the HOTO / install dates; projects cancelled since then can't be added back" },
+    { label: "Not yet installed", at: pipeAt, hint: "HOTO done, not installed, at the end of the day. Rebuilt from today's list and the HOTO / install dates; projects cancelled since then can't be added back" },
     { label: "Pending commissioning", at: pendAt, hint: "Installed, not commissioned, at the end of the day. Rebuilt from today's list and the install / commissioning dates" },
     { label: "Open escalation tickets", at: (d) => openEscAt(d, false).length, list: (d) => openEscAt(d, false), hint: "Created on or before the day, not closed by its end" },
     { label: "Open true escalations", at: (d) => openEscAt(d, true).length, list: (d) => openEscAt(d, true), hint: "L2–L5 + Red Alert, created on or before the day, not closed by its end" },

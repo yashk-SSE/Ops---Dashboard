@@ -76,13 +76,21 @@ export function psuList(f, asOf) {
   };
 }
 // D-124: orders (lead with an order date). SSE ID once the project exists; RM and welcome-call result; no customer fields.
+/** D-131: days an open order has been in its current lead stage (stage history); no entry in the history -> days since the order.
+ *  Blank for orders that are not open (design_done is only filled for open orders). */
+export function orderStageAge(f, asOf) {
+  const c = f.ci;
+  // never below 0: a stage entered after the data's as-of day (other files refreshed earlier) counts as today
+  return (x) => (c.stage_day != null && x[c.stage_day] != null ? Math.max(0, asOf - x[c.stage_day])
+    : c.design_done != null && x[c.design_done] != null && x[c.order_day] != null ? Math.max(0, asOf - x[c.order_day]) : null);
+}
 export function orderList(f, asOf) {
-  const c = f.ci, verdict = (v) => (v == null ? "–" : v ? "GTG" : "NGTG");
+  const c = f.ci, verdict = (v) => (v == null ? "–" : v ? "GTG" : "NGTG"), inStage = orderStageAge(f, asOf);
   return {
-    cols: [...base, { key: "rm", label: "RM" }, { key: "stage", label: "Lead stage" }, { key: "order", label: "Order", ...day },
+    cols: [...base, { key: "rm", label: "RM" }, { key: "stage", label: "Lead stage" }, { key: "inStage", label: "Days in stage", num: true }, { key: "order", label: "Order", ...day },
       { key: "days", label: "Days since order", num: true }, { key: "hoto", label: "HOTO", ...day }, { key: "first", label: "First call" },
       { key: "attempts", label: "Calls", num: true }],
-    row: (x) => ({ ...baseRow(f, c, x), rm: dim(f, c, "rm")(x), stage: dim(f, c, "stage")(x), order: x[c.order_day],
+    row: (x) => ({ ...baseRow(f, c, x), rm: dim(f, c, "rm")(x), stage: dim(f, c, "stage")(x), inStage: inStage(x), order: x[c.order_day],
       days: x[c.order_day] == null ? null : (x[c.hoto_day] ?? asOf) - x[c.order_day], hoto: x[c.hoto_day], first: verdict(x[c.first_gtg]), attempts: x[c.attempts] }),
   };
 }

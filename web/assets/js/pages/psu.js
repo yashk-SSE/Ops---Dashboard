@@ -39,10 +39,10 @@ export function render(main, { data, state, setState, ctx }) {
   const E = f.steps.map((_, i) => c[`e${i}`]);
 
   // ---------------- definitions
-  const hotos = (rs, r) => rs.filter((x) => inR(x[c.hoto_day], r));
+  const hotos = M.memoRange((rs, r) => rs.filter((x) => inR(x[c.hoto_day], r)));
   const done = (col) => (rs, r) => rs.filter((x) => inR(x[c[col]], r));
   const rfds = done("rfd_day"), d70s = done("d70_day"), d30s = done("d30_day");
-  const tatOf = (a, b) => (rs, r) => rs.filter((x) => inR(x[c[b]], r) && x[c[a]] != null && x[c[b]] >= x[c[a]]).map((x) => x[c[b]] - x[c[a]]);
+  const tatOf = (a, b) => M.memoRange((rs, r) => rs.filter((x) => inR(x[c[b]], r) && x[c[a]] != null && x[c[b]] >= x[c[a]]).map((x) => x[c[b]] - x[c[a]]));
   const h2r = tatOf("hoto_day", "rfd_day"), r2s = tatOf("rfd_day", "d70_day"), i2t = tatOf("installed_day", "d30_day"), h2t = tatOf("hoto_day", "d30_day");
   const inStep = (k) => (rs, r) => rs.filter((x) => inR(x[E[k + 1]], r) && x[E[k]] != null && x[E[k + 1]] >= x[E[k]]).map((x) => x[E[k + 1]] - x[E[k]]);
   // India yardsticks over the last 6 full months, whatever the filters (D-107 / D-111)
@@ -86,8 +86,8 @@ export function render(main, { data, state, setState, ctx }) {
   // ---------------- 1 · cluster table
   const clusters = [...new Set(rows.map(cl).concat(waitingAll.map(cl)))].filter((k) => !SKIP.has(k));
   const cRow = (name) => {
-    const rs = rows.filter((x) => cl(x) === name), w = wRFD.filter((x) => cl(x) === name), lt = w.filter(late), t = tatSummary(h2r(rs, ctx.cur));
-    const r = rfds(rs, ctx.cur), a = d70s(rs, ctx.cur), b = d30s(rs, ctx.cur), w3 = w30.filter((x) => cl(x) === name);
+    const rs = M.groupBy(rows, cl)(name), w = M.groupBy(wRFD, cl)(name), lt = w.filter(late), t = tatSummary(h2r(rs, ctx.cur));
+    const r = rfds(rs, ctx.cur), a = d70s(rs, ctx.cur), b = d30s(rs, ctx.cur), w3 = M.groupBy(w30, cl)(name);
     return { name, h: hotos(rs, ctx.cur), nH: hotos(rs, ctx.cur).length, r, nR: r.length, lm: rfds(rs, ctx.prevSame).length, p50: t.p50, p90: t.p90,
       w, nW: w.length, lt, nL: lt.length, a, n70: a.length, b, n30: b.length, w3, nW3: w3.length };
   };
@@ -99,7 +99,7 @@ export function render(main, { data, state, setState, ctx }) {
     { key: "dl", label: "vs LMTD", num: true, fmt: (v, r) => { const d = M.delta(r.nR, r.lm, "count", "up"); return d ? el("span", { class: `delta ${d.tone}`, "data-tip": `LMTD ${fmtInt(r.lm)}`, text: `${d.arrow} ${d.text}` }) : "–"; } },
     { key: "p50", label: "HOTO → RFD P50", num: true, tip: "Projects reaching RFD this month: days from HOTO", fmt: dTxt },
     { key: "p90", label: "P90", num: true, fmt: dTxt },
-    { key: "nW", label: "Waiting for RFD", num: true, tip: "Active, handed over, no RFD, not installed (live)", fmt: (v, r) => (r.footer ? fmtInt(v) : btn(r.w, `${r.name} · waiting for RFD`)) },
+    { key: "nW", label: "Waiting for RFD", num: true, tip: "Active, HOTO done, no RFD, not installed (live)", fmt: (v, r) => (r.footer ? fmtInt(v) : btn(r.w, `${r.name} · waiting for RFD`)) },
     { key: "nL", label: "Late", num: true, tip: `Longer in their PSU step than its limit (${R}, India, last 6 months)`, fmt: (v, r) => (r.footer ? fmtInt(v) : btn(r.lt, `${r.name} · waiting for RFD, late`)) },
     { key: "pL", label: "Share late", num: true, fmt: (v, r) => { const p = r.nW ? (100 * r.nL) / r.nW : null; return p == null ? "–" : el("span", { class: `pill ${tone(p)}`, text: pctTxt(p) }); } },
     { key: "n70", label: "70% received MTD", num: true, tip: "OMS task PSUN005: first disbursal (70%)", fmt: (v, r) => (r.footer ? fmtInt(v) : btn(r.a, `${r.name} · 70% received ${ctx.curText}`)) },
@@ -131,7 +131,7 @@ export function render(main, { data, state, setState, ctx }) {
   if (grain === "dod") for (let d = last - (daySpanOf(state) - 1); d <= last; d++) add(fmtDay(d).slice(0, 6), d, d);
   else if (grain === "wow") for (let w = 11; w >= 0; w--) { const b = last - 7 * w, a = b - 6; add(`${fmtDay(a).slice(0, 6)}–${fmtDay(b).slice(0, 6)}`, a, b); }
   else for (const k of M.trendMonths(data.meta)) { const [a, b] = monthBounds(k); if (a > last) continue; add(monthLabel(k) + (b > last ? " (MTD)" : ""), a, Math.min(b, last)); }
-  main.append(block(2, "RFD and disbursals vs handed over", `Bars = ${sName}, dashed line = PSU HOTOs${cp.note}`,
+  main.append(block(2, "RFD and disbursals vs HOTO", `Bars = ${sName}, dashed line = PSU HOTOs${cp.note}`,
     box([el("div", { class: "card-actions", style: { marginBottom: "8px", justifyContent: "flex-start", gap: "10px" } }, [
       segmented([["rfd", "RFD"], ["d70", "70% received"], ["d30", "30% received"]], series, (v) => setState({ psuSeries: v }), "Milestone"),
       segmented([["mom", "Month on month"], ["wow", "Week on week"], ["dod", "Day on day"]], grain, (v) => setState({ psuGrain: v }), "Grain"), grain === "dod" ? daySpanSwitch(state, setState) : null, cp.node]),

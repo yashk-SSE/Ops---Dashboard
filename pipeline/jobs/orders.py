@@ -8,8 +8,10 @@ Rules:
                    project.order_closure_datetime is later, ~1 day before HOTO, D-124);
   HOTO           = project.sales_handover_datetime (E-02) of the project with the same SSE ID (project.lead_id is not lead._id);
                    projects' dims (cluster, COM, SOH, ZOH, lane) win; orders not handed over use the lead's city / cluster / cell;
-  status         = Handed over | Waiting (no HOTO, lead in a booking / verification / RM-call stage) | Dropped (cancelled or
+  status         = HOTO | Waiting (no HOTO, lead in a booking / verification / RM-call stage) | Dropped (cancelled or
                    rejected before HOTO) | Other (lead moved back to a sales stage);
+  stage age      = for Waiting orders, the day the lead entered its current stage (lead stage history, D-131); blank -> the page
+                   falls back to the order day; design_done = the lead's design-done date is filled (Booking Processing split);
   welcome call   = RM verification checklist (task SC008, D-78 / D-91): first-call verdict (GTG = APPROVED on the first attempt),
                    latest verdict, attempts, SC008 task created, first checklist saved; NGTG sections / reasons from the first
                    attempt (not ALIGNED, incl. PENDING).
@@ -67,6 +69,18 @@ def reason_label(pair: str) -> str:
     return f"{SECTION_LABEL.get(key, key)}: {reason or 'no reason given'}"
 
 
+def quote_lane(o: dict) -> str:
+    """D-130: payment mode of an order before HOTO, from the lead's approved quote: Direct Payment -> DIRECT; EMI -> the loan
+    partner (psu -> PSU, nbfc -> NBFC). After HOTO the project's own payment lane is used, as everywhere else."""
+    mode = (o.get("quote_payment_mode") or "").strip().lower()
+    partner = (o.get("quote_loan_partner") or "").strip().lower()
+    if "direct" in mode:
+        return "DIRECT"
+    if "emi" in mode:
+        return "PSU" if partner == "psu" else "NBFC" if partner == "nbfc" else "UNKNOWN"
+    return "UNKNOWN"
+
+
 def transform(projects: list, orders: list, today: date) -> tuple[list[dict], dict]:
     rf, cf = RegionFiller(projects), ClusterFiller(projects)
     by_sse = {}
@@ -86,7 +100,7 @@ def transform(projects: list, orders: list, today: date) -> tuple[list[dict], di
         stage = (o.get("stage") or "").strip() or "—"
         dropped_flag = str(o.get("pre_hoto_cancellation")).lower() == "true" or bool(o.get("cancellation_id"))
         if hoto:
-            status = "Handed over"
+            status = "HOTO"  # D-130: HOTO, not "handed over", everywhere
         elif stage in DROPPED or dropped_flag:
             status = "Dropped"
         elif stage in WAIT_STAGES:
@@ -100,7 +114,7 @@ def transform(projects: list, orders: list, today: date) -> tuple[list[dict], di
         else:
             pseudo = {"region": None, "city": o.get("city"), "legal_state": o.get("legal_state"), "cluster": o.get("cluster")}
             place = {"region": rf(pseudo), "cluster": cf(pseudo), "cell": o.get("cell_name") or "No cell",
-                     **people({"com": o.get("com"), "soh": o.get("soh"), "zoh": o.get("zoh")}), "lane": "Not handed over", "payment_lane": "UNKNOWN"}
+                     **people({"com": o.get("com"), "soh": o.get("soh"), "zoh": o.get("zoh")}), "lane": "Before HOTO", "payment_lane": quote_lane(o)}
         first = (o.get("first_verdict") or "").upper() or None
         latest = (o.get("latest_verdict") or "").upper() or None
         reasons = sorted({reason_label(x) for x in (o.get("first_reasons") or "").split("|") if x.strip()}) if first == "REJECTED" else []
@@ -108,6 +122,8 @@ def transform(projects: list, orders: list, today: date) -> tuple[list[dict], di
             "sseid": o.get("sseid"), **place, "status": status, "stage": stage,
             "oa": None if o.get("opening_act") is None else str(o.get("opening_act")).lower() == "true",
             "rm": o.get("rm") or "No RM", "order_on": order_on, "hoto_on": hoto,
+            "stage_on": ist_date(o.get("stage_since")) if status == "Waiting" else None,
+            "design_done": (str(o.get("design_done")).lower() == "true") if status == "Waiting" else None,
             "sc008_on": ist_date(o.get("sc008_created_at")), "call_on": ist_date(o.get("first_call_at")), "verified_on": ist_date(o.get("verified_at")),
             "attempts": int(o["attempts"]) if o.get("attempts") not in (None, "") else None,
             "first_gtg": None if first is None else first == "APPROVED", "latest_gtg": None if latest is None else latest == "APPROVED",

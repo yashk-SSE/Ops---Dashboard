@@ -48,6 +48,7 @@ export function render(main, { data, state, setState, ctx }) {
       done: (rs, r) => rs.filter((x) => inR(x[c2.commissioned_day], r) && x[c2.tat_days] != null).map((x) => x[c2.tat_days]),
       open: () => pend.map((x) => ({ x, src: "p2", days: x[p2.aging_days] })) },
   ];
+  for (const s of STAGES) s.done = M.memoRange(s.done);  // D-130: P50 / P75 / P90 and their bases share one scan
   const win = [ctx.cols.at(0).range[0], ctx.cols.at(-1).range[1]];
   const allRows = { p1: f1.facts, p2: f2.facts };  // India-wide benchmarks
   for (const s of STAGES) {

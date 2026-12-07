@@ -74,7 +74,7 @@ export function openClusterPanel(name, model, data, { planRow, goToP1 } = {}) {
         el("div", { class: "push-tiles" }, [
           tile(ready.length, "Ready to install", "RTI done: design, sanction and payment ready. Push to install now", ready, "good"),
           tile(stuck.length, "Stuck", "Past its stage's limit (stuck rule in the top bar). Clean up or escalate", stuck, "bad"),
-          tile(all.length, "Not installed", "All active projects handed over and not installed", all, ""),
+          tile(all.length, "Not installed", "All active projects with HOTO done, not installed", all, ""),
         ]),
         el("h3", { class: "push-h", text: "Where it waits" }),
         table,

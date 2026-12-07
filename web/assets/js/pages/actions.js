@@ -22,7 +22,7 @@ export function render(main, { data, state, setState, ctx }) {
 
   // ---------- metric definitions (one list feeds the tiles, both month-on-month tables and the rankings)
   const inCol = (col) => (rs, r) => rs.filter((x) => inR(x[col], r));
-  const closed = (rs, r) => rs.filter((x) => inR(x[c2.commissioned_day], r) && x[c2.tat_days] != null).map((x) => x[c2.tat_days]);
+  const closed = M.memoRange((rs, r) => rs.filter((x) => inR(x[c2.commissioned_day], r) && x[c2.tat_days] != null).map((x) => x[c2.tat_days]));
   const audited = inCol(cq.audit_day);
   const trueEsc = (rs, r) => rs.filter((x) => x[ce.true_esc] && inR(x[ce.created_day], r));
   const h2i = (q) => (rs, r) => M.hotoToInstall(data, rs, r)[q];
@@ -56,7 +56,7 @@ export function render(main, { data, state, setState, ctx }) {
     { id: "audited", label: "QHSE sites audited", src: "q", kind: "count", good: "up", kpi: true, value: (rs, r) => audited(rs, r).length, pick: audited },
     { id: "zt", label: "QHSE % sites with ZT", src: "q", kind: "pct", good: "down", value: (rs, r) => { const a = audited(rs, r); return a.length ? pct(a.filter((x) => x[cq.zt]).length, a.length) : null; }, base: (rs, r) => audited(rs, r).length, hint: "Physical-audit Zero Tolerance punch points" },
     { id: "esc", label: "True escalations raised", src: "e", kind: "count", good: "down", kpi: true, minBase: 3, value: (rs, r) => trueEsc(rs, r).length, pick: trueEsc, hint: "L2–L5 + Red Alert" },
-    { id: "pipe", label: "Not yet installed", src: "pp", kind: "now", good: "down", kpi: true, value: (rs) => rs.length, pick: (rs) => rs, at: pipeAt, hint: "Handed over, not installed, not cancelled. The 'hide cancelled / on-hold' filter keeps active projects only",
+    { id: "pipe", label: "Not yet installed", src: "pp", kind: "now", good: "down", kpi: true, value: (rs) => rs.length, pick: (rs) => rs, at: pipeAt, hint: "HOTO done, not installed, not cancelled. The 'hide cancelled / on-hold' filter keeps active projects only",
       foot: (rs) => { const n = (s) => rs.filter((x) => label(p1, "state", x[pci1.state]) === s).length; return state.hideCancelled ? `active only · ${fmtInt(rs.filter((x) => x[pci1.days_since_hoto] > 90).length)} over 90 days` : `active ${fmtInt(n("active"))} · on-hold ${fmtInt(n("on-hold"))} · seeking cancellation ${fmtInt(n("seeking-cancellation"))}`; } },
     { id: "pend", label: "Pending commissioning", src: "pc", kind: "now", good: "down", kpi: true, value: (rs) => rs.length, pick: (rs) => rs, at: pendAt, foot: (rs) => `${fmtInt(rs.filter((x) => x[pci2.aging_days] > 30).length)} over 30 days since install` },
     { id: "openMech", label: "Open Z+H mechanical sites", src: "q", kind: "now", good: "down", kpi: true, value: (rs) => rs.filter((x) => x[cq.open_mech] > 0).length, pick: (rs) => rs.filter((x) => x[cq.open_mech] > 0) },
@@ -138,7 +138,7 @@ export function render(main, { data, state, setState, ctx }) {
     onClick: listOf("pp", [...rtiWaiting].sort((a, b) => a[pci1.E_RTI] - b[pci1.E_RTI]), rtiDays == null ? "Ready to install, waiting too long" : `Ready to install, waiting more than ${rtiDays} days`) });
   exc.push({ group: "unblock", label: "Stuck before installation", value: stuck.length, tone: stuck.length ? "bad" : "ok", sub: topStuck ? `most at ${topStuck[0]} (${fmtInt(topStuck[1])})` : null,
     rule: `Active projects waiting longer than their stage's limit in days from HOTO (${M.stuckShort(ctx)}, India, HOTOs of the last 6 full months)`, onClick: listOf("pp", stuck.sort((a, b) => b[pci1.days_since_hoto] - a[pci1.days_since_hoto]), "Stuck before installation") });
-  exc.push({ group: "unblock", label: "Not installed > 90 days", value: old90.length, tone: old90.length ? "bad" : "ok", sub: "active", rule: "Active projects handed over more than 90 days ago, still not installed", onClick: listOf("pp", old90, "Not installed more than 90 days after HOTO") });
+  exc.push({ group: "unblock", label: "Not installed > 90 days", value: old90.length, tone: old90.length ? "bad" : "ok", sub: "active", rule: "Active projects with HOTO more than 90 days ago, still not installed", onClick: listOf("pp", old90, "Not installed more than 90 days after HOTO") });
   exc.push({ group: "after", label: `Commissioning past ${R}`, value: pendLate.length, tone: pendLate.length ? "bad" : "ok", sub: commP90 != null ? `${R} = ${Math.round(commP90)} days after install` : null,
     rule: `Installed, not commissioned, waiting longer than the install → commissioning ${R} (India, last 6 full months)`, onClick: listOf("pc", pendLate, "Commissioning past P90") });
   exc.push({ group: "quality", label: "ZT punch points yesterday", value: ztY.length, tone: ztY.length ? "bad" : "ok", sub: `day before: ${fmtInt(ztY2.length)}`, rule: `Sites audited on ${fmtDay(last)} with a Zero Tolerance point (physical audit)`, onClick: listOf("q", ztY, "Sites with ZT punch points yesterday") });

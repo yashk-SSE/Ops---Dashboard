@@ -6,6 +6,10 @@
 --             from rm_verification_checklist: attempts, first / latest verdict, when the SC008 task was created, when the
 --             first checklist was saved, and the sections not ALIGNED in the first attempt (incl. PENDING, as Q-4204) with
 --             their rejection reasons (fixed list).
+-- Payment    : the approved quote's payment mode (Direct Payment / EMI + loan partner psu / nbfc), used before HOTO (D-130).
+-- Stage age  : when the lead entered its current stage (last switch into it in lead_stage_status_audit_history, joined on the
+--             lead's short lead_id; history from Dec 2025), for leads in an open-order stage ordered in the last 120 days;
+--             design done = the lead's design-done date is filled (D-131).
 -- Join to project (HOTO date, project dims) happens in Python on the trimmed SSE ID: project.lead_id is not lead._id.
 -- Times     : lead / checklist timestamps as stored (UTC); converted to IST in Python.
 -- PII       : no customer name, phone, email, address or free-text comment.
@@ -24,9 +28,25 @@ with cell_roles as (
          l.pre_hoto_cancellation, nullif(trim(l.order_cancellation_id), '') as cancellation_id, nullif(trim(l."assignedRmId"), '') as rm_id,
          trim(l.site_address_city) as city, trim(l.site_address_cluster) as cluster, trim(l.site_address_state) as legal_state,
          nullif(trim(l.cell_id), '') as cell_id, nullif(trim(l.speed_order_user_soh), '') as soh_ref, nullif(trim(l.speed_order_user_zoh), '') as zoh_ref,
-         l.document_verification_approved_date as verified_at, l.hoto_initiated_timestamp as hoto_initiated_at
+         l.document_verification_approved_date as verified_at, l.hoto_initiated_timestamp as hoto_initiated_at,
+         nullif(trim(l.approved_quote_id), '') as quote_id, nullif(trim(l.lead_id::text), '') as lead_no,
+         (nullif(trim(l.dev_details_design_done_on), '') is not null) as design_done
   from "public"."lead" l
   where l.order_closure_datetime >= '{since}'
+), open_l as (
+  select lead_no, stage from l
+  where lead_no is not null and order_at >= now() - interval '120 days'
+    and stage in ('Booking Pending by Cx', 'Booking Pending by ZSM', 'Booking Processing', 'Advance Received', 'Pending Verification',
+                  'Verification Rejected', 'Pending RM Call', 'RM Rejected', 'Order Confirmed', 'HOTO Initiated')
+), h as (
+  select a.lead_id as lead_no, a.stage, a."createdAt" as at, lag(a.stage) over (partition by a.lead_id order by a."createdAt") as prev_stage
+  from "public"."lead_stage_status_audit_history" a
+  where a.lead_id in (select lead_no from open_l)
+), st as (
+  select h.lead_no, max(h.at) as stage_since
+  from h join open_l o on o.lead_no = h.lead_no
+  where h.stage = o.stage and h.prev_stage is distinct from h.stage
+  group by h.lead_no
 ), c as (
   select c."leadId" as lead_id, c."finalVerdict" as verdict, c."createdAt" as at, c.sections::text as rid, c."assignedRmId" as rm_id, c."taskId"::text as task_id
   from "public"."rm_verification_checklist" c
@@ -57,7 +77,9 @@ select l.lead_id, l.sseid, l.order_at, l.opening_act, l.stage, l.pre_hoto_cancel
        nullif(trim(trim(coalesce(rm."firstName", '')) || ' ' || trim(coalesce(rm."lastName", ''))), '') as rm,
        l.verified_at, l.hoto_initiated_at,
        ca.attempts, ca.first_call_at, ca.first_verdict, ca.latest_verdict, ca.sc008_created_at,
-       bad.keys as first_not_aligned, bad.reasons as first_reasons
+       bad.keys as first_not_aligned, bad.reasons as first_reasons,
+       q.payment_summery_payment_mode as quote_payment_mode, q.payment_summery_loan_partner as quote_loan_partner,
+       st.stage_since, l.design_done
 from l
 left join ca on ca.lead_id = l.lead_id
 left join bad on bad.rid = ca.first_rid
@@ -66,3 +88,5 @@ left join cell_roles cr on cr.cell_id = l.cell_id
 left join "public"."users" us on us._id = l.soh_ref
 left join "public"."users" uz on uz._id = l.zoh_ref
 left join "public"."users" rm on rm._id = coalesce(nullif(trim(ca.first_rm_id), ''), l.rm_id)
+left join "public"."quote" q on q._id = l.quote_id
+left join st on st.lead_no = l.lead_no

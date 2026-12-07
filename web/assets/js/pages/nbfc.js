@@ -35,11 +35,11 @@ export function render(main, { data, state, setState, ctx }) {
   const portalOk = (r) => r && r[1] >= portalFrom;
 
   // ---------------- definitions
-  const hotos = (rs, r) => rs.filter((x) => inR(x[c.hoto_day], r));
-  const rfds = (rs, r) => rs.filter((x) => inR(x[c.rfd_day], r));
-  const tatOf = (a, b) => (rs, r) => rs.filter((x) => inR(x[c[b]], r) && x[c[a]] != null && x[c[b]] >= x[c[a]]).map((x) => x[c[b]] - x[c[a]]);
+  const hotos = M.memoRange((rs, r) => rs.filter((x) => inR(x[c.hoto_day], r)));
+  const rfds = M.memoRange((rs, r) => rs.filter((x) => inR(x[c.rfd_day], r)));
+  const tatOf = (a, b) => M.memoRange((rs, r) => rs.filter((x) => inR(x[c[b]], r) && x[c[a]] != null && x[c[b]] >= x[c[a]]).map((x) => x[c[b]] - x[c[a]]));
   const h2r = tatOf("hoto_day", "rfd_day"), a2e = tatOf("approved_day", "enach_day"), e2r = tatOf("enach_day", "rfd_day"), r2d = tatOf("rfd_day", "disbursed_day");
-  const disb = (rs, r) => rs.filter((x) => inR(x[c.disbursed_day], r));
+  const disb = M.memoRange((rs, r) => rs.filter((x) => inR(x[c.disbursed_day], r)));
   // India yardstick (D-107 / D-111): HOTO -> RFD of every NBFC project made payment ready in the last 6 full months, whatever the filters
   const win = [ctx.cols.at(0).range[0], ctx.cols.at(-1).range[1]];
   const limit = M.stuckLimit(h2r(f.facts, win), ctx);
@@ -59,7 +59,7 @@ export function render(main, { data, state, setState, ctx }) {
   // ---------------- 1 · cluster table
   const clusters = [...new Set(rows.map(cl).concat(waiting.map(cl)))].filter((k) => !SKIP.has(k));
   const cRow = (name) => {
-    const rs = rows.filter((x) => cl(x) === name), w = waiting.filter((x) => cl(x) === name), lt = w.filter(late);
+    const rs = M.groupBy(rows, cl)(name), w = M.groupBy(waiting, cl)(name), lt = w.filter(late);
     const t = tatSummary(h2r(rs, ctx.cur)), r = rfds(rs, ctx.cur), d = disb(rs, ctx.cur);
     return { name, h: hotos(rs, ctx.cur), nH: hotos(rs, ctx.cur).length, r, nR: r.length, lm: rfds(rs, ctx.prevSame).length, p50: t.p50, p75: t.p75, p90: t.p90,
       w, nW: w.length, lt, nL: lt.length, d, nD: portalOk(ctx.cur) ? d.length : null };
@@ -73,7 +73,7 @@ export function render(main, { data, state, setState, ctx }) {
     { key: "p50", label: "HOTO → RFD P50", num: true, tip: "Projects made payment ready this month: days from HOTO", fmt: dTxt },
     { key: "p75", label: "P75", num: true, fmt: dTxt },
     { key: "p90", label: "P90", num: true, fmt: dTxt },
-    { key: "nW", label: "Waiting for RFD", num: true, tip: "Active, handed over, not payment ready, not installed (live)", fmt: (v, r) => (r.footer ? fmtInt(v) : btn(r.w, `${r.name} · waiting for RFD`)) },
+    { key: "nW", label: "Waiting for RFD", num: true, tip: "Active, HOTO done, not payment ready, not installed (live)", fmt: (v, r) => (r.footer ? fmtInt(v) : btn(r.w, `${r.name} · waiting for RFD`)) },
     { key: "nL", label: `Past ${R}`, num: true, tip: `Waiting more than ${dTxt(limit)} since HOTO (${R} of HOTO → RFD, India, last 6 months)`, fmt: (v, r) => (r.footer ? fmtInt(v) : btn(r.lt, `${r.name} · waiting past ${R}`)) },
     { key: "pL", label: "Share late", num: true, fmt: (v, r) => { const p = r.nW ? (100 * r.nL) / r.nW : null; return p == null ? "–" : el("span", { class: `pill ${tone(p)}`, text: pctTxt(p) }); } },
     { key: "nD", label: "Disbursed MTD", num: true, tip: "Lender disbursal this month (EMI portal, from Jun 2026)", fmt: (v, r) => (v == null ? "–" : r.footer ? fmtInt(v) : btn(r.d, `${r.name} · disbursed ${ctx.curText}`)) },
@@ -102,7 +102,7 @@ export function render(main, { data, state, setState, ctx }) {
   if (grain === "dod") for (let d = last - (daySpanOf(state) - 1); d <= last; d++) add(fmtDay(d).slice(0, 6), d, d);
   else if (grain === "wow") for (let w = 11; w >= 0; w--) { const b = last - 7 * w, a = b - 6; add(`${fmtDay(a).slice(0, 6)}–${fmtDay(b).slice(0, 6)}`, a, b); }
   else for (const k of M.trendMonths(data.meta)) { const [a, b] = monthBounds(k); if (a > last) continue; add(monthLabel(k) + (b > last ? " (MTD)" : ""), a, Math.min(b, last)); }
-  main.append(block(2, "Payment ready vs handed over", "Bars = NBFC projects made payment ready, dashed line = NBFC HOTOs · when the bars sit below the line, the wait for RFD grows" + cp.note,
+  main.append(block(2, "Payment ready vs HOTO", "Bars = NBFC projects made payment ready, dashed line = NBFC HOTOs · when the bars sit below the line, the wait for RFD grows" + cp.note,
     box([el("div", { class: "card-actions", style: { marginBottom: "8px", justifyContent: "flex-start" } }, [segmented([["mom", "Month on month"], ["wow", "Week on week"], ["dod", "Day on day"]], grain, (v) => setState({ nbfcGrain: v }), "Grain"), grain === "dod" ? daySpanSwitch(state, setState) : null, cp.node]),
       comboChart(labels, { label: "Payment ready", data: rs, color: "--series-1" }, { label: "NBFC HOTOs", data: hs, color: "--series-2" }, { yFormat: (v) => fmtInt(v), height: 290 })])));
 

@@ -30,9 +30,9 @@ export function render(main, { data, state, setState, ctx }) {
   const list = qhseSiteList(f);
   const openSites = (title, xs) => openList({ title, sub: `${fmtInt(xs.length)} sites`, cols: list.cols, rows: xs.map(list.row), noun: "sites", filename: `${title.replace(/\W+/g, "_").toLowerCase()}.csv` });
   const btn = (xs, title) => (xs.length ? el("button", { type: "button", class: "link-btn", text: fmtInt(xs.length), onclick: (e) => { e.stopPropagation(); openSites(title, xs); } }) : el("span", { class: "count", text: "0" }));
-  const audited = (rs, r) => rs.filter((x) => inR(x[c.audit_day], r));
-  const baseRows = (rs, r) => (base === "installed" ? rs.filter((x) => inR(x[c.install_day], r) && x[c.audit_day] != null) : audited(rs, r));
-  const rectified = (rs, r) => rs.filter((x) => inR(x[c.rect_day], r) && x[c.closure_tat] != null).map((x) => x[c.closure_tat]);
+  const audited = M.memoRange((rs, r) => rs.filter((x) => inR(x[c.audit_day], r)));
+  const baseRows = M.memoRange((rs, r) => (base === "installed" ? rs.filter((x) => inR(x[c.install_day], r) && x[c.audit_day] != null) : audited(rs, r)));
+  const rectified = M.memoRange((rs, r) => rs.filter((x) => inR(x[c.rect_day], r) && x[c.closure_tat] != null).map((x) => x[c.closure_tat]));
   const ageOf = (x) => (x[c.audit_day] == null ? null : asOf - x[c.audit_day]);
   const openZH = (x) => x[c.open_mech] > 0 || x[c.open_nonmech] > 0;
   // repeat offenders: same IC / vendor in the same cluster with 2+ ZT sites in the trailing 30 days
@@ -50,7 +50,7 @@ export function render(main, { data, state, setState, ctx }) {
   // ---------------- 1 · cluster table
   const clusters = [...new Set(rows.map(cl))].filter((k) => !SKIP.has(k));
   const cRow = (name) => {
-    const rs = rows.filter((x) => cl(x) === name), aud = audited(rs, ctx.cur), b = baseRows(rs, ctx.cur);
+    const rs = M.groupBy(rows, cl)(name), aud = audited(rs, ctx.cur), b = baseRows(rs, ctx.cur);
     const zt = b.filter((x) => x[colZT]), zh = b.filter((x) => x[colZH]), open = rs.filter(openZH), old = open.filter((x) => ageOf(x) > 30);
     return { name, aud, nA: aud.length, lm: audited(rs, ctx.prevSame).length, nB: b.length, zt, pZT: b.length ? pct(zt.length, b.length) : null, zh, pZH: b.length ? pct(zh.length, b.length) : null,
       open, nOpen: open.length, old, nOld: old.length, p50: tatSummary(rectified(rs, ctx.cur)).p50,
@@ -123,7 +123,7 @@ export function render(main, { data, state, setState, ctx }) {
   const buckets = f.aging_buckets, bl = buckets.map((x) => x[2]);
   const openAll = rows.filter(openZH);
   const aRow = (name, xs) => { const r = { name, n: xs.length, by: {} }; for (const b of bl) { r.by[b] = xs.filter((x) => ageOf(x) != null && bucketOf(ageOf(x), buckets) === b); r[`b_${b}`] = r.by[b].length; } return r; };
-  const aRows = clusters.map((n) => aRow(n, openAll.filter((x) => cl(x) === n))).filter((r) => r.n);
+  const aRows = clusters.map((n) => aRow(n, M.groupBy(openAll, cl)(n))).filter((r) => r.n);
   const aTot = { ...aRow("All clusters", openAll), footer: true };
   const aCell = (b) => (v, r) => { const xs = r.by[b]; if (!xs.length) return el("span", { class: "count", text: "·" }); return r.footer ? fmtInt(xs.length) : btn(xs, `${r.name} · open Z+H, ${b} since audit`); };
   main.append(block(4, "Open Z+H: how long since audit", `${fmtInt(openAll.length)} sites with an open Zero Tolerance or High point · live · days since the audit`,

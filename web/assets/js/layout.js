@@ -80,9 +80,11 @@ export function initTooltips() {
   if (tipEl) return;
   tipEl = el("div", { class: "tip", role: "tooltip", hidden: true });
   document.body.append(tipEl);
-  const show = (e) => {
-    const t = e.target.closest ? e.target.closest("[data-tip]") : null;
-    if (!t) { tipEl.hidden = true; return; }
+  // D-130: a tip shows only once the pointer rests (~180 ms) and never while the page scrolls. Placing a tip measures the page, and
+  // doing that for every cell the pointer crossed while scrolling made scrolling stutter.
+  let timer = null, scrolling = 0, current = null;
+  const place = (t) => {
+    if (!t.isConnected) return;
     tipEl.textContent = t.getAttribute("data-tip");
     tipEl.hidden = false;
     const r = t.getBoundingClientRect(), w = tipEl.offsetWidth, h = tipEl.offsetHeight;
@@ -91,12 +93,24 @@ export function initTooltips() {
     x = Math.max(8, Math.min(x, window.innerWidth - w - 8));
     tipEl.style.left = `${x}px`; tipEl.style.top = `${y}px`;
   };
-  document.addEventListener("mouseover", show);
+  const show = (e) => {
+    const t = e.target.closest ? e.target.closest("[data-tip]") : null;
+    if (t === current) return;
+    current = t;
+    clearTimeout(timer);
+    if (!tipEl.hidden) tipEl.hidden = true;
+    if (!t || Date.now() - scrolling < 200) return;
+    timer = setTimeout(() => place(t), e.type === "focusin" ? 0 : 180);
+  };
+  document.addEventListener("mouseover", show, { passive: true });
   document.addEventListener("focusin", show);
-  document.addEventListener("scroll", () => { tipEl.hidden = true; }, true);
+  document.addEventListener("scroll", () => { scrolling = Date.now(); clearTimeout(timer); current = null; if (!tipEl.hidden) tipEl.hidden = true; }, { capture: true, passive: true });
 }
 
 let listEl = null;
+// D-130: opening the drawer adds a step to the browser history, so the browser's Back (mouse back button, swipe, Alt+←) closes the
+// drawer instead of leaving the page. ✕, Escape and a click outside take that step back off again.
+let listStep = false;
 /** Opens the side drawer with the projects behind a number: {title, sub, cols, rows, filename}. */
 function ensureListEl() {
   if (!listEl) {
@@ -104,6 +118,9 @@ function ensureListEl() {
     const scrim = el("div", { class: "scrim list-scrim", hidden: true, onclick: () => closeList() });
     document.body.append(scrim, listEl);
     document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeList(); });
+    window.addEventListener("popstate", () => { if (listStep) { listStep = false; closeList(true); } });
+    // leaving for another page from inside the drawer (e.g. "Open HOTO → Installation" in a cluster panel): just close it
+    window.addEventListener("hashchange", () => { listStep = false; closeList(true); });
   }
 }
 function showDrawer(title, sub, body, back) {
@@ -118,6 +135,7 @@ function showDrawer(title, sub, body, back) {
   listEl.classList.add("open"); listEl.setAttribute("aria-hidden", "false");
   document.querySelector(".list-scrim").hidden = false;
   listEl.querySelector(".drawer-body").scrollTop = 0;
+  if (!listStep) { try { history.pushState({ opsList: true }, ""); listStep = true; } catch { /* history blocked: Back leaves the page as before */ } }
 }
 /** A project list in the side drawer. `back` (optional) adds a Back button, e.g. to return to a cluster panel. */
 export function openList({ title, sub, cols, rows, filename, noun, back }) {
@@ -127,10 +145,11 @@ export function openList({ title, sub, cols, rows, filename, noun, back }) {
 }
 /** Any content in the same side drawer (cluster panel, D-107). */
 export function openPanel({ title, sub, body }) { showDrawer(title, sub, body, null); }
-function closeList() {
-  if (!listEl) return;
+function closeList(fromHistory = false) {
+  if (!listEl || !listEl.classList.contains("open")) return;
   listEl.classList.remove("open"); listEl.setAttribute("aria-hidden", "true");
   document.querySelector(".list-scrim").hidden = true;
+  if (listStep && !fromHistory) { listStep = false; history.back(); }  // take the drawer's history step back off
 }
 
 /** Opens the list behind metric m for a range, when the metric can pick its rows and the source can list them. */
@@ -218,6 +237,8 @@ export function wire(node, onList, onPage) {
 // ---------------------------------------------------------------- 2. month on month: MTD table + full-month table (D-94)
 // Lane switch above the two tables (D-118): All lanes, or one lane at a time, inside the top bar's filters.
 export const LANE_ORDER = ["PSU", "FL Direct", "FL NBFC", "Name change", "LC only", "Phase change"];
+// D-131: how a project gets its one lane (pipeline/common/dims.py lane(), D-95), shown on the lane switch
+const LANE_TIP = "Lanes do not overlap: each project sits in exactly one, taken in this order: PSU (payment lane PSU) > Phase change > Name change > LC only (load change outside MH; in MH a load change alone stays in FL NBFC / FL Direct) > FL NBFC / FL Direct (no permit change, by payment lane). So a project with both a name change and a phase change is in Phase change, and a PSU project with any permit change is in PSU. Before HOTO (Order -> HOTO only) = orders whose project does not exist yet, so their permit changes are not known.";
 /** Lanes present in the sources' rows (top-bar filters already applied) and the sources narrowed to one lane ("all": untouched). */
 function laneScope(sources, lane) {
   const present = new Set();
@@ -244,6 +265,44 @@ function laneScope(sources, lane) {
  * state `momLane`). A rate or TAT cell that rests on fewer than minBase projects (default 20) is greyed, its count in the tooltip.
  */
 export function momTables(metrics, ctx, sourcesIn, opts = {}) {
+  return later("mom", () => momTables_(metrics, ctx, sourcesIn, opts));
+}
+
+// D-130: the people and month on month tables are the slowest part of a page. They are drawn just after the top of the page shows,
+// in their own step, in a box that keeps the height they had last time (so the page doesn't jump when a switch redraws it).
+// D-133: the boxes wait in one queue, built in steps of about 150 ms (the first after the first paint, the next ones as soon as the browser
+// has had a turn); each box's height is read in the next frame
+// (reading it right after each build forced a full page layout per box, about a second on a long page).
+const lastHeight = new Map();
+const laterQueue = [];
+function runLater() {
+  const t0 = performance.now();
+  while (laterQueue.length) {
+    laterQueue.shift()();
+    if (laterQueue.length && performance.now() - t0 > 150) { setTimeout(runLater, 0); return; }  // yield to input / paint, then go on
+  }
+}
+function later(kind, build) {
+  const key = `${location.hash.split("?")[0]}|${kind}`;
+  const box = el("div", { class: "later" });
+  const h = lastHeight.get(key);
+  box.style.minHeight = `${h || 160}px`;
+  box.append(el("div", { class: "count later-note", text: "Working out the numbers…" }));
+  laterQueue.push(() => {
+    if (!box.isConnected) return;  // the page was redrawn in the meantime
+    let node;
+    try { node = build(); } catch (err) { console.error(err); node = el("div", { class: "empty", text: `Could not draw this table: ${err.message}` }); }
+    box.replaceChildren(node);
+    box.style.minHeight = "";
+    requestAnimationFrame(() => { if (box.isConnected) lastHeight.set(key, box.offsetHeight); });
+  });
+  if (laterQueue.length === 1) requestAnimationFrame(() => setTimeout(runLater, 0));
+  return box;
+}
+// D-133: any block's slow body can use the same step (HOTO -> Installation blocks 3-10)
+export const deferred = later;
+
+function momTables_(metrics, ctx, sourcesIn, opts = {}) {
   const rows = metrics.filter((m) => m.kind !== "now" && m.mom !== false);
   const withLane = typeof opts.setState === "function";
   const { lanes, cur: lane, sources } = withLane ? laneScope(sourcesIn, opts.state ? opts.state.momLane : "all") : { lanes: [], cur: "all", sources: sourcesIn };
@@ -262,11 +321,11 @@ export function momTables(metrics, ctx, sourcesIn, opts = {}) {
   if (withLane && lanes.length > 1) {
     out.push(el("div", { class: "mom-lane" }, [
       segmented([["all", "All lanes"], ...lanes.map((l) => [l, l])], lane, (v) => opts.setState({ momLane: v }), "Lane"),
-      el("span", { class: "mom-lane-note", text: lane === "all" ? "Pick a lane to see both tables for that lane only" : `Both tables: ${lane} lane only · the rest of the page follows the top bar` }),
+      el("span", { class: "mom-lane-note", "data-tip": LANE_TIP, text: `${lane === "all" ? "Pick a lane to see both tables for that lane only" : `Both tables: ${lane} lane only · the rest of the page follows the top bar`} · ⓘ how projects are put in lanes` }),
     ]));
   }
   if (ctx.live) {
-    const head = el("tr", {}, [el("th", { text: "Metric" }), ...ctx.mtdCols.map((c) => el("th", { class: "num", text: c.label, "data-tip": `${fmtDay(c.range[0])} – ${fmtDay(c.range[1])}` })),
+    const head = el("tr", {}, [el("th", { text: "Metric" }), ...ctx.mtdCols.map((c) => el("th", { class: "num", text: `${c.label} MTD`, "data-tip": `${fmtDay(c.range[0])} – ${fmtDay(c.range[1])}` })),
       el("th", { class: "num cur", text: ctx.curText, "data-tip": ctx.curRange }), el("th", { class: "num", text: "vs last month" })]);
     const body = rows.map((m) => {
       const s = sources[m.src], v = val(m, s, ctx.cur), p = val(m, s, ctx.mtdCols.at(-1).range), d = delta(v, p, deltaKind(m.kind), m.good);
@@ -391,7 +450,14 @@ export function pace(items, ctx) {
 }
 
 // ---------------------------------------------------------------- 3 + 4. rankings
+const groupMemo = new WeakMap();  // D-130: one grouping per rows array and level, shared by every metric (so their caches hit)
 function groupRows(src, dim) {
+  let m = groupMemo.get(src.rows);
+  if (!m) { m = new Map(); groupMemo.set(src.rows, m); }
+  if (!m.has(dim)) m.set(dim, groupRows_(src, dim));
+  return m.get(dim);
+}
+function groupRows_(src, dim) {
   const g = new Map();
   for (const r of src.rows) {
     const k = label(src.file, dim, r[src.ci[dim]]);
@@ -506,8 +572,11 @@ const PEOPLE_PENDING = { ad: "AD / D", avp: "AVP" };
  * metric picked in the dropdown (counts on the change vs the same days last month, rates and TATs on their value; people with too
  * little volume left out). Level and metric are shared state: `peopleLevel`, `rank[page]`.
  */
-export function peopleBoard(metrics, ctx, sources, { state, setState, page }) {
-  const lv = PEOPLE_LEVELS.some(([k]) => k === state.peopleLevel) ? state.peopleLevel : "com";
+export function peopleBoard(metrics, ctx, sources, opts) {
+  return later("people", () => peopleBoard_(metrics, ctx, sources, opts));
+}
+function peopleBoard_(metrics, ctx, sources, { state, setState, page }) {
+  const lv =PEOPLE_LEVELS.some(([k]) => k === state.peopleLevel) ? state.peopleLevel : "com";
   const onLevel = (v) => setState({ peopleLevel: v });
   if (PEOPLE_PENDING[lv]) {
     return el("div", {}, [
@@ -542,7 +611,7 @@ export function block(n, title, sub, ...children) {
  * 40-60% mid, 60%+ strong (open stages run ~27% past P90 India-wide, so the bands pick out the worst cells); cells under
  * 5 projects stay unshaded. Click a cell, a row total or a column total for its projects.
  */
-export function stageMatrix({ items, stageOf, groupOf, late, order = [], onCell, corner = "Cluster", what = "projects", colLabel = (c) => c, colGroups = null, lateWord = "past P90" }) {
+export function stageMatrix({ items, stageOf, groupOf, late, order = [], onCell, corner = "Cluster", what = "projects", colLabel = (c) => c, colGroups = null, lateWord = "past P90", expand = null }) {
   const count = new Map();
   for (const x of items) count.set(stageOf(x), (count.get(stageOf(x)) || 0) + 1);
   const stages = [...order.filter((s) => count.has(s)), ...[...count.keys()].filter((s) => !order.includes(s)).sort((a, b) => count.get(b) - count.get(a))];
@@ -577,7 +646,12 @@ export function stageMatrix({ items, stageOf, groupOf, late, order = [], onCell,
         if (openSet.has(g.name)) g.stages.forEach((s, i) => cols.push({ label: colLabel(s), tip: s, match: (x) => x === s, first: i === 0, group: g.name }));
         else cols.push({ label: "All", tip: `${g.name}: ${g.stages.join(", ")}`, match: (x) => g.stages.includes(x), first: true, group: g.name, total: true });
       }
-    } else stages.forEach((s) => cols.push({ label: colLabel(s), tip: s, match: (x) => x === s }));
+    } else stages.forEach((s) => {
+      cols.push({ label: colLabel(s), tip: s, match: (x) => x === s, toggle: expand && expand.stage === s ? s : null });
+      // D-131: an expandable stage shows its parts next to it (e.g. Booking Processing: design pending / design done)
+      if (expand && expand.stage === s && openSet.has(s)) expand.parts.forEach(([name, fn]) => cols.push({ label: name, tip: `${s} · ${name}`, item: (x) => stageOf(x) === s && fn(x), sub: true }));
+    });
+    const pick = (c) => (x) => (c.item ? c.item(x) : c.match(stageOf(x)));
     const table = el("table", { class: `data stage-matrix${gdefs ? " grouped" : ""}` });
     const head = [];
     if (gdefs) {
@@ -592,8 +666,12 @@ export function stageMatrix({ items, stageOf, groupOf, late, order = [], onCell,
       r1.push(el("th", { class: "num", rowspan: "2", text: "All stages" }));
       head.push(el("tr", {}, r1), el("tr", {}, cols.map((c) => el("th", { class: `num${c.first ? " grp-first" : ""}`, text: c.label, "data-tip": c.tip }))));
     } else {
-      head.push(el("tr", {}, [el("th", { class: "sticky", text: corner }), ...cols.map((c) => el("th", { class: "num", text: c.label, "data-tip": c.tip })),
-        el("th", { class: "num", text: "All stages" })]));
+      const th = (c) => (c.toggle
+        ? el("th", { class: "num", "data-tip": `${c.tip}
+Click to ${openSet.has(c.toggle) ? "fold" : "show"} its parts` }, el("button", { type: "button", class: "grp-toggle", "aria-expanded": String(openSet.has(c.toggle)),
+          onclick: () => { if (openSet.has(c.toggle)) openSet.delete(c.toggle); else openSet.add(c.toggle); draw(); } }, [el("span", { class: "grp-caret", text: openSet.has(c.toggle) ? "▾" : "▸" }), c.label]))
+        : el("th", { class: `num${c.sub ? " sub-col" : ""}`, text: c.label, "data-tip": c.tip }));
+      head.push(el("tr", {}, [el("th", { class: "sticky", text: corner }), ...cols.map(th), el("th", { class: "num", text: "All stages" })]));
     }
     // D-125: fixed column widths (names 190px, every other column 96px; extra room spread evenly)
     table.append(el("colgroup", {}, [el("col", { style: { width: "190px" } }), ...cols.map(() => el("col", { style: { width: "96px" } })), el("col", { style: { width: "96px" } })]));
@@ -601,10 +679,10 @@ export function stageMatrix({ items, stageOf, groupOf, late, order = [], onCell,
     const tb = el("tbody");
     const colTitle = (c) => (c.total ? c.group : c.tip);
     for (const r of rowsG) {
-      tb.append(el("tr", {}, [el("td", { class: "sticky", text: r.g }), ...cols.map((c) => cellTd(r.xs.filter((x) => c.match(stageOf(x))), r.g, colTitle(c), c.first && gdefs ? " grp-first" : "")),
+      tb.append(el("tr", {}, [el("td", { class: "sticky", text: r.g }), ...cols.map((c) => cellTd(r.xs.filter(pick(c)), r.g, colTitle(c), `${c.first && gdefs ? " grp-first" : ""}${c.sub ? " sub-col" : ""}`)),
         cellTd(r.xs, `${r.g} · all stages`)]));
     }
-    tb.append(el("tr", { class: "total-row" }, [el("td", { class: "sticky", text: "All" }), ...cols.map((c) => cellTd(items.filter((x) => c.match(stageOf(x))), "All", colTitle(c), c.first && gdefs ? " grp-first" : "")),
+    tb.append(el("tr", { class: "total-row" }, [el("td", { class: "sticky", text: "All" }), ...cols.map((c) => cellTd(items.filter(pick(c)), "All", colTitle(c), `${c.first && gdefs ? " grp-first" : ""}${c.sub ? " sub-col" : ""}`)),
       cellTd(items, "All · all stages")]));
     table.append(tb);
     holder.replaceChildren(table);
@@ -657,6 +735,60 @@ export function chartClusters(state, setState, key, names) {
   const keep = (name) => !sel.size || sel.has(name);
   const note = !sel.size ? "" : sel.size === 1 ? ` · graph: ${[...sel][0]} only` : ` · graph: ${sel.size} clusters`;
   return { node, keep, note };
+}
+
+// ---------------------------------------------------------------- filter row for some blocks of a page (D-130)
+export const BLOCK_DIMS = [["region", "State"], ["cluster", "Cluster"], ["payment_lane", "Payment mode"]];
+/**
+ * A row of tick lists that narrows only the blocks that use it (e.g. Order → HOTO table 1 and graph 2), inside the top-bar filters.
+ * State → Cluster → Payment mode, multi-select; each list shows only values that fit the lists to its left (clusters of the states
+ * ticked). The choice applies when the last open list closes, and is remembered per page (state.blockFilters[key]).
+ * Returns { node, keep(row), note } where note describes the choice for subtitles.
+ */
+export function blockFilters(state, setState, key, file, rows, { dims = BLOCK_DIMS, title = "Filters" } = {}) {
+  const ci = file.ci;
+  const lab = (d, x) => label(file, d, x[ci[d]]);
+  const saved = (state.blockFilters || {})[key] || {};
+  const sel = Object.fromEntries(dims.map(([d]) => [d, new Set(saved[d] || [])]));
+  const fitsLeft = (x, d) => { for (const [d2] of dims) { if (d2 === d) return true; if (sel[d2].size && !sel[d2].has(lab(d2, x))) return false; } return true; };
+  const optionsFor = (d) => {
+    const m = new Map();
+    for (const x of rows) {
+      if (!fitsLeft(x, d)) continue;
+      const v = lab(d, x);
+      if (v && !SKIP.has(v)) m.set(v, (m.get(v) || 0) + 1);
+    }
+    for (const v of sel[d]) if (!m.has(v)) m.set(v, 0);
+    return [...m].sort((a, b) => a[0].localeCompare(b[0]));
+  };
+  let dirty = false;
+  const bar = el("div", { class: "block-filters" });
+  const apply = () => {
+    // a value no longer inside the lists to its left (a cluster outside the states now ticked) is dropped
+    for (const [d] of dims) { const ok = new Set(optionsFor(d).filter(([, n]) => n > 0).map(([v]) => v)); for (const v of [...sel[d]]) if (!ok.has(v)) sel[d].delete(v); }
+    setState({ blockFilters: { ...(state.blockFilters || {}), [key]: Object.fromEntries(dims.map(([d]) => [d, [...sel[d]]])) } });
+  };
+  const menus = dims.map(([d, name]) => {
+    const node = facetMenu(name, () => optionsFor(d), sel[d], () => { dirty = true; menus.forEach((mm) => mm !== node && mm.redraw()); });
+    node.classList.add("chart-cl");  // closes on a click outside
+    node.addEventListener("toggle", () => setTimeout(() => {
+      if (node.open || !dirty || bar.querySelector("details[open]")) return;  // moving from one list to the next: wait
+      dirty = false; apply();
+    }, 0));
+    return node;
+  });
+  if (!chartCloser) {
+    chartCloser = true;
+    document.addEventListener("click", (e) => document.querySelectorAll("details.facet.chart-cl[open]").forEach((dd) => { if (!dd.contains(e.target)) dd.open = false; }));
+  }
+  const active = dims.filter(([d]) => sel[d].size);
+  bar.append(el("span", { class: "lbl", text: title }), ...menus);
+  if (active.length) bar.append(el("button", { type: "button", class: "ms-link", text: "Clear", onclick: () => { dims.forEach(([d]) => sel[d].clear()); apply(); } }));
+  const keep = (x) => dims.every(([d]) => !sel[d].size || sel[d].has(lab(d, x)));
+  const note = active.map(([d, name]) => ` · ${name}: ${sel[d].size === 1 ? [...sel[d]][0] : `${sel[d].size} picked`}`).join("");
+  // keepIn: the same filter for rows of another file that has these dims (e.g. the HOTO pipeline next to installs)
+  const keepIn = (file2, ci2) => (x) => dims.every(([d]) => !sel[d].size || (ci2[d] != null && sel[d].has(label(file2, d, x[ci2[d]]))));
+  return { node: bar, keep, keepIn, note, has: (d) => !!(sel[d] && sel[d].size) };
 }
 
 // ---------------------------------------------------------------- cluster table with a tier switch (D-116)

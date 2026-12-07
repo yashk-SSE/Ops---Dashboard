@@ -26,8 +26,8 @@ export function render(main, { data, state, setState, ctx }) {
   const list = escTicketList(f);
   const openT = (title, xs) => openList({ title, sub: `${fmtInt(xs.length)} tickets`, cols: list.cols, rows: [...xs].sort((a, b) => a[c.created_day] - b[c.created_day]).map(list.row), noun: "tickets", filename: `${title.replace(/\W+/g, "_").toLowerCase()}.csv` });
   const btn = (xs, title) => (xs.length ? el("button", { type: "button", class: "link-btn", text: fmtInt(xs.length), onclick: (e) => { e.stopPropagation(); openT(title, xs); } }) : el("span", { class: "count", text: "0" }));
-  const created = (rs, r) => rs.filter((x) => inR(x[c.created_day], r));
-  const closedTat = (rs, r) => rs.filter((x) => inR(x[c.closed_day], r) && x[c.closure_tat] != null).map((x) => x[c.closure_tat]);
+  const created = M.memoRange((rs, r) => rs.filter((x) => inR(x[c.created_day], r)));
+  const closedTat = M.memoRange((rs, r) => rs.filter((x) => inR(x[c.closed_day], r) && x[c.closure_tat] != null).map((x) => x[c.closure_tat]));
   const isOpen = (x) => !!x[c.is_open];
   // closure limit, India-wide (all tickets closed in the last 6 full months), by the stuck rule
   const win = [ctx.cols.at(0).range[0], ctx.cols.at(-1).range[1]];
@@ -37,7 +37,7 @@ export function render(main, { data, state, setState, ctx }) {
   // ---------------- 1 · cluster table
   const clusters = [...new Set(rows.map(cl))].filter((k) => !SKIP.has(k));
   const cRow = (name) => {
-    const rs = rows.filter((x) => cl(x) === name), cur = created(rs, ctx.cur), op = rs.filter(isOpen);
+    const rs = M.groupBy(rows, cl)(name), cur = created(rs, ctx.cur), op = rs.filter(isOpen);
     const trueC = cur.filter((x) => x[c.true_esc]), opTrue = op.filter((x) => x[c.true_esc]), opL3 = op.filter((x) => L3PLUS.has(lvl(x)));
     const late = limit == null ? [] : op.filter((x) => ageOf(x) > limit), o15 = op.filter((x) => ageOf(x) > 15);
     return { name, cur, nT: cur.length, lm: created(rs, ctx.prevSame).length, trueC, nE: trueC.length, op, nO: op.length, opTrue, nOE: opTrue.length, opL3, nL3: opL3.length, late, nLate: late.length, o15, n15: o15.length,
@@ -91,7 +91,7 @@ export function render(main, { data, state, setState, ctx }) {
   const cats = by === "level" ? f.levels.filter((l) => counts.has(l)) : [...[...counts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 7).map(([k]) => k), ...(counts.size > 7 ? ["Other"] : [])];
   const catOf = (x) => (cats.includes(catOf0(x)) ? catOf0(x) : "Other");
   const sRow = (name, xs) => { const r = { name, n: xs.length, by: {} }; for (const k of cats) { r.by[k] = xs.filter((x) => catOf(x) === k); r[`c_${k}`] = r.by[k].length; } return r; };
-  const sRows = clusters.map((n) => sRow(n, month.filter((x) => cl(x) === n))).filter((r) => r.n);
+  const sRows = clusters.map((n) => sRow(n, M.groupBy(month, cl)(n))).filter((r) => r.n);
   const sTot = { ...sRow("All clusters", month), footer: true };
   const sCell = (k) => (v, r) => { const xs = r.by[k]; if (!xs.length) return el("span", { class: "count", text: "·" }); return el("span", { class: "split-cell" }, [r.footer ? fmtInt(xs.length) : btn(xs, `${r.name} · ${k}`), el("small", { text: pctTxt(pct(xs.length, r.n)) })]); };
   main.append(block(3, "What the tickets are", `${fmtInt(month.length)} tickets created in ${ctx.curText} · count and share of the cluster's tickets`,

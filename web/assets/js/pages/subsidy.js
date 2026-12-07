@@ -35,13 +35,13 @@ export function render(main, { data, state, setState, ctx }) {
   // disbursal dates are reliable from Oct 2026 only (status history bulk-loaded before, D-87)
   const reliableFrom = monthBounds((f.history_reliable_from || "2026-10-01").slice(0, 7))[0];
   const ok = (r) => r && r[0] >= reliableFrom;
-  const disbursed = (rs, r) => rs.filter((x) => inR(x[c.disbursed_day], r));
-  const tats = (rs, r) => disbursed(rs, r).map((x) => x[c.comm_to_disbursed]).filter((d) => d != null);
+  const disbursed = M.memoRange((rs, r) => rs.filter((x) => inR(x[c.disbursed_day], r)));
+  const tats = M.memoRange((rs, r) => disbursed(rs, r).map((x) => x[c.comm_to_disbursed]).filter((d) => d != null));
 
   // ---------------- 1 · cluster table
   const clusters = [...new Set(rows.map(cl))].filter((k) => !SKIP.has(k));
   const cRow = (name) => {
-    const rs = rows.filter((x) => cl(x) === name), b = back.filter((x) => cl(x) === name);
+    const rs = M.groupBy(rows, cl)(name), b = M.groupBy(back, cl)(name);
     const over = b.filter((x) => inStage(x) > 30), vsp = b.filter((x) => stg(x) === VSP);
     const disb = ok(ctx.cur) ? disbursed(rs, ctx.cur) : [], lm = ok(ctx.prevSame) ? disbursed(rs, ctx.prevSame).length : null;
     const comm = rs.filter((x) => inR(x[c.comm_day], ctx.cur));

@@ -265,7 +265,7 @@ function render() {
   data.planViews = data.planViews || {};
   data.plan = data.planViews[mode] || (data.planViews[mode] = planView(data.planRaw, mode));
   renderNav();
-  renderDrawer();
+  if ($("drawer").classList.contains("open")) renderDrawer();  // D-130: the closed filter drawer (~1,400 elements) is built when opened
   renderChips();
   const current = defaultMonth(data.meta);  // D-97: the month of the last complete day
   const ctx = monthContext(data.meta, state.month || current);

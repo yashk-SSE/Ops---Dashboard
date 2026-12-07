@@ -37,6 +37,7 @@ dist/
 # private repo, so everything is versioned there.
 docs/
 CONTEXT.md
+CLAUDE.md
 CHANGELOG.md
 sql/metabase/
 sql/exploration/
